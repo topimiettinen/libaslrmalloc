@@ -1,0 +1,51 @@
+# Co-Developed: Vibe + GLM (Mistral AI)
+# Maintainer: Topi Miettinen <toiwoton@gmail.com>
+#
+# Arch Linux / CachyOS packaging, similar to debian/ and fedora/.
+#
+# Build and install the current upstream master:
+#   cd arch && makepkg -si
+#
+# To test local changes (for example an unmerged patch), point the
+# source to a local git checkout and optionally another branch:
+#   _giturl="file://$HOME/src/libaslrmalloc" _branch=canary makepkg -si
+#
+# Use --nocheck to skip the test suite.
+#
+# For an AUR package, generate the .SRCINFO afterwards:
+#   makepkg --printsrcinfo > .SRCINFO
+
+pkgname=libaslrmalloc-git
+pkgver=r390.b506dfa
+pkgrel=1
+pkgdesc='LD_PRELOADed malloc replacement library for maximum ASLR (git master)'
+arch=(x86_64)
+url='https://github.com/topimiettinen/libaslrmalloc'
+license=('LGPL-2.1-or-later OR BSD-3-Clause')
+depends=(glibc)
+makedepends=(git meson)
+provides=(libaslrmalloc libaslrmalloc.so.1)
+conflicts=(libaslrmalloc)
+source=("git+${_giturl:-$url.git}#branch=${_branch:-master}")
+# The source is a git branch, so it can't have a stable checksum
+sha512sums=('SKIP')
+
+pkgver() {
+	cd libaslrmalloc
+	printf 'r%s.%s' "$(git rev-list --count HEAD)" "$(git rev-parse --short HEAD)"
+}
+
+build() {
+	arch-meson libaslrmalloc build
+	meson compile -C build
+}
+
+check() {
+	meson test -C build --print-errorlogs
+}
+
+package() {
+	meson install -C build --destdir "$pkgdir"
+	install -Dm644 -t "$pkgdir/usr/share/doc/$pkgname" \
+		libaslrmalloc/README.md libaslrmalloc/DESIGN.md
+}
