@@ -55,6 +55,7 @@
 #include <sys/mman.h>
 #include <sys/param.h>
 #include <sys/random.h>
+#include <sys/wait.h>
 #include <unistd.h>
 
 #include "config.h"
@@ -101,6 +102,8 @@ struct small_pagelist {
 	void *page;
 	unsigned long bitmap[BITMAP_ULONGS];
 	unsigned long access_randomizer_state;
+	// Secret for canaries and junk patterns, never in the page itself
+	unsigned long junk_secret;
 };
 
 /*
@@ -138,6 +141,8 @@ static int malloc_user_va_space_bits;
 static bool malloc_debug;
 static bool malloc_debug_stats;
 static char malloc_fill_junk = FILL_JUNK;
+static bool malloc_canary = true;
+static bool malloc_waf_check = true;
 static bool malloc_passthrough;
 static bool malloc_strict_malloc0;
 static bool malloc_strict_posix_memalign_errno;
@@ -447,6 +452,169 @@ static void *ptr_to_offset_in_page(void *page, unsigned int size_index, int num)
 }
 
 /*
+  Canary and write-after-free detection.
+
+  Slabs of size classes of CANARY_MIN_SLAB and larger have a canary
+  stored at the end of the slab. Freed slabs are filled with a
+  per-slot secret pattern (excluding the canary). Both are derived
+  with a SplitMix64 mixer from a per-page secret (junk_secret),
+  which is stored in the out-of-band page table entry, never in the
+  page itself. Thus an attacker who can read or corrupt one slab
+  can neither forge other canaries and patterns nor restore a
+  pattern to hide writes after free().
+*/
+#define CANARY_SIZE 8
+#define CANARY_MIN_SLAB 64
+
+/*
+  Whether slabs of a size class (index) have a canary. Small
+  classes don't, because the canary would be a large fraction of
+  the slab.
+*/
+static bool canary_enabled(unsigned int index) {
+	return malloc_canary &&
+	       (1U << (index + MIN_ALLOC_BITS)) >= CANARY_MIN_SLAB;
+}
+
+/*
+  Number of canary bytes reserved at the end of a slab.
+*/
+static unsigned int canary_bytes(unsigned int index) {
+	return canary_enabled(index) ? CANARY_SIZE : 0;
+}
+
+/*
+  Mix a per-page secret with an index using SplitMix64.
+*/
+static unsigned long mix64(unsigned long secret, unsigned long index) {
+	unsigned long z = secret + (index + 1) * 0x9e3779b97f4a7c15UL;
+	z = (z ^ (z >> 30)) * 0xbf58476d1ce4e5b9UL;
+	z = (z ^ (z >> 27)) * 0x94d049bb133111ebUL;
+	return z ^ (z >> 31);
+}
+
+/*
+  Address of a slab in a page.
+*/
+static void *slot_address(const struct small_pagelist *p,
+			  unsigned int index, unsigned int slot) {
+	return ptr_to_offset_in_page(p->page, index, (int)slot);
+}
+
+/*
+  Fill a slab with its per-slot secret pattern, excluding the
+  canary region. Used when a page is created and when a slab is
+  allocated or freed. Without write-after-free checks the
+  configured junk character is used instead.
+*/
+static void fill_slot_junk(struct small_pagelist *p, unsigned int index,
+			   unsigned int slot) {
+	if (malloc_fill_junk == '\0')
+		return;
+
+	unsigned int slab_size = 1U << (index + MIN_ALLOC_BITS);
+	// Don't overwrite the canary
+	size_t fill_size = slab_size - canary_bytes(index);
+	void *addr = slot_address(p, index, slot);
+
+	if (!malloc_waf_check) {
+		memset(addr, malloc_fill_junk, fill_size);
+		return;
+	}
+
+	unsigned long pattern = mix64(p->junk_secret, slot);
+	unsigned long *word = addr;
+	for (unsigned int i = 0; i < fill_size / sizeof(*word); i++)
+		word[i] = pattern;
+}
+
+/*
+  Verify that a free slab still contains its secret pattern:
+  detect writes after free() when the slab is reused or the page is
+  swept.
+*/
+static void check_slot_junk(const struct small_pagelist *p,
+			    unsigned int index, unsigned int slot) {
+	if (!malloc_waf_check || malloc_fill_junk == '\0')
+		return;
+
+	unsigned int slab_size = 1U << (index + MIN_ALLOC_BITS);
+	size_t fill_size = slab_size - canary_bytes(index);
+	const unsigned long *word = slot_address(p, index, slot);
+	unsigned long pattern = mix64(p->junk_secret, slot);
+
+	for (unsigned int i = 0; i < fill_size / sizeof(*word); i++) {
+		if (word[i] != pattern) {
+			fprintf(stderr,
+				"libaslrmalloc: write after free detected at %p\n",
+				&word[i]);
+			abort();
+		}
+	}
+}
+
+/*
+  Store the canary at the end of a slab.
+*/
+static void write_slot_canary(struct small_pagelist *p,
+			      unsigned int index, unsigned int slot) {
+	if (!canary_enabled(index))
+		return;
+
+	unsigned int slab_size = 1U << (index + MIN_ALLOC_BITS);
+	unsigned long *word = slot_address(p, index, slot);
+	word[slab_size / sizeof(*word) - 1] =
+		mix64(p->junk_secret ^ 0xD1B54A32D192ED03UL, slot);
+}
+
+/*
+  Verify the canary at the end of a slab: detect buffer overflows
+  past the end of the slab. Any overflow which would reach the next
+  slab must pass through the canary.
+*/
+static void check_slot_canary(const struct small_pagelist *p,
+			      unsigned int index, unsigned int slot) {
+	if (!canary_enabled(index))
+		return;
+
+	unsigned int slab_size = 1U << (index + MIN_ALLOC_BITS);
+	const unsigned long *word = slot_address(p, index, slot);
+
+	if (word[slab_size / sizeof(*word) - 1] !=
+	    mix64(p->junk_secret ^ 0xD1B54A32D192ED03UL, slot)) {
+		fprintf(stderr,
+			"libaslrmalloc: canary mismatch, buffer overflow detected at %p\n",
+			&word[slab_size / sizeof(*word) - 1]);
+		abort();
+	}
+}
+
+/*
+  Sweep the whole slab page on every free() which touches it:
+  verify the canaries of all live slabs and the patterns of all
+  free slabs. This catches overflows to and writes after free()
+  into any slab of the page at the next free(), not only when the
+  damaged slab itself is freed or reused. This also verifies the
+  whole page right before it is unmapped.
+*/
+static void sweep_page(struct small_pagelist *p, unsigned int index) {
+	bool canary = canary_enabled(index);
+	bool waf = malloc_waf_check && malloc_fill_junk != '\0';
+	if (!canary && !waf)
+		return;
+
+	unsigned int bits = bitmap_bits(1U << (index + MIN_ALLOC_BITS));
+	DPRINTF("sweeping page %p class %u (%u slabs)\n", p->page, index,
+		bits);
+	for (unsigned int slot = 0; slot < bits; slot++) {
+		if (bitmap_bit(p->bitmap, slot))
+			check_slot_canary(p, index, slot);
+		else
+			check_slot_junk(p, index, slot);
+	}
+}
+
+/*
   Dump all pagetables for debugging.
 */
 static void pagetables_dump(const char *label) {
@@ -719,6 +887,8 @@ static void init_from_profile(const char *prefix) {
 		else CHECK_OPTION(line, "strict_malloc0=", &malloc_strict_malloc0);
 		else CHECK_OPTION(line, "strict_posix_memalign_errno=",
 				  &malloc_strict_posix_memalign_errno);
+		else CHECK_OPTION(line, "canary=", &malloc_canary);
+		else CHECK_OPTION(line, "waf_check=", &malloc_waf_check);
 		else if (strncmp(line, "fill_junk=", sizeof("fill_junk=") - 1) == 0)
 			malloc_fill_junk = line[sizeof("fill_junk=") - 1];
 
@@ -802,6 +972,8 @@ static __attribute__((constructor)) void init(void) {
 	check_env("LIBASLRMALLOC_STRICT_MALLOC0", &malloc_strict_malloc0);
 	check_env("LIBASLRMALLOC_STRICT_POSIX_MEMALIGN_ERRNO",
 		  &malloc_strict_posix_memalign_errno);
+	check_env("LIBASLRMALLOC_CANARY", &malloc_canary);
+	check_env("LIBASLRMALLOC_WAF_CHECK", &malloc_waf_check);
 
 	char *junk = secure_getenv("LIBASLRMALLOC_FILL_JUNK");
 	if (junk)
@@ -975,8 +1147,19 @@ static void *aligned_malloc(size_t size, size_t alignment) {
 	// Get slab size class for the requested size.
 	unsigned long extra_mask = ~(alignment - 1);
 	unsigned int index = get_index(MAX(size, alignment));
+	/*
+	  If the canary would not fit at the end of the slab,
+	  select the next larger size class. Memory use is
+	  secondary to security.
+	*/
+	if (index != (unsigned int)-1 && canary_enabled(index) &&
+	    MAX(size, alignment) + CANARY_SIZE >
+		    (1UL << (index + MIN_ALLOC_BITS)))
+		index = get_index(MAX(size, alignment) + CANARY_SIZE);
 	size_t real_size;
 	void *alloc_start;
+	struct small_pagelist *fill_page = NULL;
+	unsigned int fill_slot = 0;
 	if (index == (unsigned int)-1) {
 		// New large allocation
 		real_size = PAGE_ALIGN_UP(size);
@@ -1052,6 +1235,8 @@ static void *aligned_malloc(size_t size, size_t alignment) {
 				if (offset >= 0) {
 					DPRINTF("found offset %d ptr %p\n",
 						offset, p->page);
+					// Detect writes after free()
+					check_slot_junk(p, index, offset);
 					ret = ptr_to_offset_in_page(
 						p->page, index, offset);
 					bitmap_set(p->bitmap, offset);
@@ -1065,8 +1250,10 @@ static void *aligned_malloc(size_t size, size_t alignment) {
 					unsigned long page_offset = 0;
 					if (align_bits <
 					    (index + MIN_ALLOC_BITS)) {
-						unsigned long slack = (real_size -
-								       size) >>
+						unsigned long slack =
+							(real_size -
+							 canary_bytes(index) -
+							 size) >>
 							align_bits;
 						if (slack) {
 							page_offset =
@@ -1078,6 +1265,18 @@ static void *aligned_malloc(size_t size, size_t alignment) {
 								align_bits);
 						}
 					}
+					/*
+					  Store the canary while still
+					  holding the lock so that
+					  concurrent frees sweeping this
+					  page never see a live slab
+					  without a canary. The pattern
+					  fill is done later without
+					  the lock.
+					*/
+					write_slot_canary(p, index, offset);
+					fill_page = p;
+					fill_slot = offset;
 					alloc_start = ret;
 					ret = (void *)((unsigned long)ret +
 						       page_offset);
@@ -1117,6 +1316,18 @@ static void *aligned_malloc(size_t size, size_t alignment) {
 
 			get_random(&new->access_randomizer_state,
 				   sizeof(new->access_randomizer_state));
+			get_random(&new->junk_secret,
+				   sizeof(new->junk_secret));
+
+			/*
+			  Fill the whole page with the per-slot secret
+			  patterns so that unused and freed slabs can
+			  be verified.
+			*/
+			for (unsigned int slot = 0;
+			     slot < bitmap_bits(real_size); slot++)
+				fill_slot_junk(new, index, slot);
+
 			DPRINTF("new small pagetable at index %u %p .page=%p "
 				".rnd=%lx hash=%u\n",
 				index, new, new->page,
@@ -1129,10 +1340,17 @@ found:
 	// TODO more mutexes
 	pthread_mutex_unlock(&malloc_lock);
 
-	// Fill memory with junk
-	if (malloc_fill_junk != '\0') {
-		DPRINTF("fill junk %p +%lu\n", alloc_start, real_size);
-		memset(alloc_start, malloc_fill_junk, real_size);
+	if (index == (unsigned int)-1) {
+		// Fill new large allocation with the junk character
+		if (malloc_fill_junk != '\0') {
+			DPRINTF("fill junk %p +%lu\n", alloc_start,
+				real_size);
+			memset(alloc_start, malloc_fill_junk, real_size);
+		}
+	} else {
+		// Fill the new slab with its secret pattern
+		assert(fill_page);
+		fill_slot_junk(fill_page, index, fill_slot);
 	}
 	pagetables_dump("post malloc");
 finish:
@@ -1189,7 +1407,9 @@ size_t malloc_usable_size(void *ptr) {
 				// Recover randomization
 				unsigned long offset = address &
 					((1 << (i + MIN_ALLOC_BITS)) - 1);
-				ret = (1 << (i + MIN_ALLOC_BITS)) - offset;
+				// Reserve the canary
+				ret = (1 << (i + MIN_ALLOC_BITS)) - offset -
+				      canary_bytes(i);
 				goto finish;
 			}
 		}
@@ -1257,9 +1477,24 @@ void free(void *ptr) {
 			if ((unsigned long)p->page == page_address) {
 				unsigned int bits = bitmap_bits(
 					1 << (i + MIN_ALLOC_BITS));
-				bitmap_clear(p->bitmap,
-					     (address & ~PAGE_MASK) >>
-						     (i + MIN_ALLOC_BITS));
+				unsigned int slot = (address & ~PAGE_MASK) >>
+					(i + MIN_ALLOC_BITS);
+
+				// Check the canary of this slab
+				check_slot_canary(p, i, slot);
+
+				bitmap_clear(p->bitmap, slot);
+
+				// Refill the freed slab with its pattern
+				fill_slot_junk(p, i, slot);
+
+				/*
+				  Sweep the whole page: verify the
+				  canaries of all live slabs and the
+				  patterns of all free slabs.
+				*/
+				sweep_page(p, i);
+
 				if (bitmap_is_empty(p->bitmap, bits)) {
 					unsigned long guard_size =
 						get_guard_size(PAGE_SIZE);
@@ -1290,18 +1525,6 @@ void free(void *ptr) {
 						p->next->prev = p->prev;
 
 					pagetable_free(p);
-				} else if (malloc_fill_junk != '\0') {
-					// Filter out randomization
-					ptr = (void *)(address &
-						       ~((1UL
-							  << (i + MIN_ALLOC_BITS)) -
-							 1));
-					// Immediately fill the freed memory
-					// with junk
-					DPRINTF("fill junk %p +%u\n", ptr,
-						1 << (i + MIN_ALLOC_BITS));
-					memset(ptr, malloc_fill_junk,
-					       1 << (i + MIN_ALLOC_BITS));
 				}
 				goto found;
 			}
@@ -1777,6 +2000,64 @@ int main(void) {
 	}
 
 #if !LIBC
+	/*
+	  Canary and write-after-free detection tests. These use a size
+	  class (512) which has a canary. The tests are skipped if the
+	  features are disabled with profile or environment options.
+	*/
+	if (!malloc_passthrough) {
+		if (malloc_canary) {
+			// malloc_usable_size() must leave room for the
+			// canary
+			ptr = malloc(300);
+			assert(ptr);
+			usable_size = malloc_usable_size(ptr);
+			assert(usable_size >= 300 &&
+			       usable_size <= 512 - CANARY_SIZE);
+			// Legal use of the whole usable size must not
+			// abort
+			memset(ptr, 0xA5, usable_size);
+			free(ptr);
+
+			// Buffer overflow must abort
+			pid_t pid = fork();
+			assert(pid >= 0);
+			if (pid == 0) {
+				ptr = malloc(300);
+				assert(ptr);
+				memset(ptr, 0xA5,
+				       malloc_usable_size(ptr) + CANARY_SIZE);
+				free(ptr);
+				_exit(0);
+			}
+			int status;
+			assert(wait(&status) == pid);
+			assert(WIFSIGNALED(status) &&
+			       WTERMSIG(status) == SIGABRT);
+		}
+
+		if (malloc_waf_check && malloc_fill_junk != '\0') {
+			// Write after free() must abort when detected on
+			// slab reuse
+			pid_t pid = fork();
+			assert(pid >= 0);
+			if (pid == 0) {
+				ptr = malloc(300);
+				ptr2 = malloc(300);
+				assert(ptr && ptr2);
+				free(ptr);
+				// Write after free()
+				memset(ptr, 0x41, 16);
+				// Sweep of the page detects it
+				free(ptr2);
+				_exit(0);
+			}
+			int status;
+			assert(wait(&status) == pid);
+			assert(WIFSIGNALED(status) &&
+			       WTERMSIG(status) == SIGABRT);
+		}
+	}
 #ifdef PROFILE_DIR
 #if EXPECT_PROFILE_CHANGE
 	assert(malloc_debug == true);
