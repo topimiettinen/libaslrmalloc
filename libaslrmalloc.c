@@ -1778,13 +1778,19 @@ static void check_align(void *ptr, size_t align) {
   detection branches abort() in a forked child, whose coverage would
   be lost when it dies without running exit handlers. Restore the
   default SIGABRT disposition so the parent still observes the
-  signal. When not built with coverage, __gcov_dump() is absent and
-  the weak reference is null.
+  signal. __GCOV__ is defined when building with coverage. The
+  reference is strong so that the linker pulls in the gcov runtime
+  which defines __gcov_dump(): a weak reference can silently stay
+  null when no other symbol forces the defining archive member to be
+  linked, and the counters are never flushed.
 */
-extern void __gcov_dump(void) __attribute__((weak));
+#ifdef __GCOV__
+extern void __gcov_dump(void);
+#endif
 void abort(void) {
-	if (__gcov_dump)
-		__gcov_dump();
+#ifdef __GCOV__
+	__gcov_dump();
+#endif
 	signal(SIGABRT, SIG_DFL);
 	raise(SIGABRT);
 	_exit(SIGABRT);
