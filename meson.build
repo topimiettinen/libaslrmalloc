@@ -20,6 +20,12 @@ config_h = configure_file(
 
 cflags = ['-fno-builtin']
 
+if get_option('b_coverage') and meson.get_compiler('c').get_id() == 'gcc'
+  # Neither GCC nor Clang defines __GCOV__ for gcov instrumentation:
+  # provide our own macro for the test children to call __gcov_dump()
+  cflags += ['-DASLRMALLOC_GCOV']
+endif
+
 dl = meson.get_compiler('c').find_library('dl')
 threads = dependency('threads')
 libaslrmalloc = shared_library('aslrmalloc',

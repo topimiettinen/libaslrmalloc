@@ -1788,24 +1788,16 @@ static void check_align(void *ptr, size_t align) {
 
 #if !LIBC
 /*
-  Override abort() in tests to flush gcov counters before dying: the
-  detection branches abort() in a forked child, whose coverage would
-  be lost when it dies without running exit handlers. Restore the
-  default SIGABRT disposition so the parent still observes the
-  signal. __GCOV__ is defined when building with coverage. The
-  reference is strong so that the linker pulls in the gcov runtime
-  which defines __gcov_dump(): a weak reference can silently stay
-  null when no other symbol forces the defining archive member to be
-  linked, and the counters are never flushed.
+  Override abort() in tests to restore the default SIGABRT
+  disposition so the parent still observes the signal. The forked
+  children call __gcov_dump() themselves before entering the
+  library: dumping here would be too late, as the gcov runtime
+  allocates with malloc(), which would deadlock on the malloc lock
+  already held by free() inside the library.
 */
-#ifdef __GCOV__
-extern void __gcov_dump(void);
-#endif
 void abort(void) {
-#ifdef __GCOV__
-	__gcov_dump();
-#endif
-	// Runs after the final dump, unrecordable
+	// Only runs in processes dying without exit handlers, after
+	// their final gcov dump: unrecordable
 	/* LCOV_EXCL_START */
 	signal(SIGABRT, SIG_DFL);
 	raise(SIGABRT);
@@ -2081,12 +2073,17 @@ int main(void) {
 				assert(ptr);
 				memset(ptr, 0xA5,
 				       malloc_usable_size(ptr) + CANARY_SIZE);
-				// Record the child's counters before free()
-				// aborts inside the library
-#ifdef __GCOV__
+				/*
+				  Record the child's counters before free()
+				  aborts inside the library. Neither GCC nor
+				  Clang defines __GCOV__, so Meson defines
+				  ASLRMALLOC_GCOV for coverage builds.
+				*/
+#if defined(__GCOV__) || defined(ASLRMALLOC_GCOV)
 				__gcov_dump();
 #endif
-				free(ptr);
+				// Aborts inside the library, unrecordable
+				free(ptr); // LCOV_EXCL_LINE
 				_exit(0);
 			}
 			int status;
@@ -2107,11 +2104,17 @@ int main(void) {
 				free(ptr);
 				// Write after free()
 				memset(ptr, 0x41, 16);
-				// Sweep of the page detects it
-#ifdef __GCOV__
+				/*
+				  Record the child's counters before free()
+				  triggers the detection. Neither GCC nor
+				  Clang defines __GCOV__, so Meson defines
+				  ASLRMALLOC_GCOV for coverage builds.
+				*/
+#if defined(__GCOV__) || defined(ASLRMALLOC_GCOV)
 				__gcov_dump();
 #endif
-				free(ptr2);
+				// Aborts inside the library, unrecordable
+				free(ptr2); // LCOV_EXCL_LINE
 				_exit(0);
 			}
 			int status;
