@@ -1763,9 +1763,18 @@ int main(void) {
 	assert(errno == ENOMEM);
 
 	errno = EBADF;
-	// Test too large alignment
+	/*
+	  Test too large alignment. On 5 level paging systems (57
+	  virtual address bits) also a 1 TB alignment is available, so
+	  accept either ENOMEM or a correctly aligned pointer.
+	*/
 	ptr = aligned_alloc((size_t)1024 * 1024 * 1024 * 1024 * 1024, 8192);
-	assert(errno == ENOMEM);
+	if (ptr) {
+		check_align(ptr, (size_t)1024 * 1024 * 1024 * 1024 * 1024);
+		free(ptr);
+	} else {
+		assert(errno == ENOMEM);
+	}
 
 #if !LIBC
 #ifdef PROFILE_DIR
