@@ -29,11 +29,8 @@ jobs:
         fetch-depth: 0
     - name: Install packages
       run: sudo apt-get install build-essential gcc clang meson python3
-    - name: Install gcovr
-      run: |
-        # 5.x can't parse gcov output of current gcc; SonarSource's
-        # gcovr example uses 8.8
-        pip install gcovr==8.8
+    - name: Install Python packages
+      run: pip install --only-binary :all: --require-hashes -r .github/workflows/requirements.txt
     - name: Setup
       run: meson setup builddir/ -Db_coverage=true
     - name: Install build-wrapper
