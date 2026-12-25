@@ -30,7 +30,7 @@ jobs:
     - name: Install packages
       run: sudo apt-get install build-essential gcc clang meson python3
     - name: Install Python packages
-      run: pip install --only-binary :all: --require-hashes -r .github/workflows/requirements.txt
+      run: 'pip install --only-binary :all: --require-hashes -r .github/workflows/requirements.txt'
     - name: Setup
       run: meson setup builddir/ -Db_coverage=true
     - name: Install build-wrapper

@@ -35,7 +35,7 @@ jobs:
     - name: Install packages
       run: sudo apt-get install build-essential gcc clang meson python3 gcovr
     - name: Install Python packages
-      run: python3 -m pip install --only-binary :all: --require-hashes -r .github/workflows/requirements.txt
+      run: 'python3 -m pip install --only-binary :all: --require-hashes -r .github/workflows/requirements.txt'
     - name: Setup
       run: meson setup builddir/ -Db_coverage=true
     - name: Test
