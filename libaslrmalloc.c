@@ -48,6 +48,7 @@
 #include <fcntl.h>
 #include <malloc.h>
 #include <pthread.h>
+#include <signal.h>
 #include <stdbool.h>
 #include <stdlib.h>
 #include <string.h>
@@ -1771,6 +1772,25 @@ static void check_align(void *ptr, size_t align) {
 	assert(((unsigned long)ptr & (align - 1)) == 0);
 }
 
+#if !LIBC
+/*
+  Override abort() in tests to flush gcov counters before dying: the
+  detection branches abort() in a forked child, whose coverage would
+  be lost when it dies without running exit handlers. Restore the
+  default SIGABRT disposition so the parent still observes the
+  signal. When not built with coverage, __gcov_dump() is absent and
+  the weak reference is null.
+*/
+extern void __gcov_dump(void) __attribute__((weak));
+void abort(void) {
+	if (__gcov_dump)
+		__gcov_dump();
+	signal(SIGABRT, SIG_DFL);
+	raise(SIGABRT);
+	_exit(SIGABRT);
+}
+#endif // !LIBC
+
 int main(void) {
 	for (int i = 0; i < ROUNDS1; i++) {
 		void *ptrv[ROUNDS2];
@@ -2016,6 +2036,17 @@ int main(void) {
 			       usable_size <= 512 - CANARY_SIZE);
 			// Legal use of the whole usable size must not
 			// abort
+			memset(ptr, 0xA5, usable_size);
+			free(ptr);
+
+			// A request which leaves no room for the canary is
+			// bumped to the next size class: the usable size
+			// can't be from the 512 class, whose maximum is
+			// 512 - CANARY_SIZE
+			ptr = malloc(512 - CANARY_SIZE + 1);
+			assert(ptr);
+			usable_size = malloc_usable_size(ptr);
+			assert(usable_size >= 512 - CANARY_SIZE + 1);
 			memset(ptr, 0xA5, usable_size);
 			free(ptr);
 
