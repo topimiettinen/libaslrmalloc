@@ -105,6 +105,8 @@ if program is a symlink to firejail created by firecfg.
 - `LIBASLRMALLOC_STATS`: Boolean: Enable statistics.
 - `LIBASLRMALLOC_STRICT_MALLOC0`: Boolean: `malloc(0)` will return `NULL`.
 - `LIBASLRMALLOC_STRICT_POSIX_MEMALIGN_ERRNO`: Boolean: `posix_memalign()` will restore the old errno in case of an error.
+- `LIBASLRMALLOC_CANARY`: Boolean: Detect buffer overflows with per-slab canaries (default: enabled).
+- `LIBASLRMALLOC_WAF_CHECK`: Boolean: Detect writes after `free()` (default: enabled).
 
 The value of boolean variables should be one of `1`, `y`, `yes` or
 `true` for enabling a feature, or `0`, `n`, `no` or `false` to disable

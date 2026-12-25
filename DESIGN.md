@@ -63,6 +63,35 @@ This also applies to old memory in `realloc()`.
 Unmapping and filling can help find use-after-free ([CWE-416](https://cwe.mitre.org/data/definitions/416.html)) bugs.
 Filling can be turned off at runtime.
 
+### Canaries and write-after-free detection
+
+Slabs of size classes of 64 bytes and larger have a canary at the end of the slab.
+`malloc_usable_size()` doesn't include the canary, and a request which would not leave room
+for the canary is served from the next larger size class (or, for the largest class, from a large
+page allocation), so legal use of the whole usable size can never damage the canary.
+Any overflow which would reach the next slab must pass through the canary, so overflows to
+neighboring slabs are detected. The canary also reduces the range of the start address
+randomization inside the slab by its size.
+
+Freed slabs are filled with a per-slot pattern derived from a per-page secret with a
+SplitMix64 mixer instead of a constant character, so an attacker can't hide writes after
+`free()` by restoring the fill character. The canaries use the same secret. The secret is
+stored in the out-of-band page table entry, never in the page itself, so an attacker who can
+read or corrupt one slab can neither forge other canaries and patterns nor restore a pattern.
+
+On every `free()` which touches a slab page, the whole page is swept: the canaries of all live
+slabs and the patterns of all free slabs are verified. This catches overflows to and writes
+after `free()` into any slab of the page at the next `free()`, not only when the damaged slab
+itself is freed or reused. A slab is also verified when it is reused for a new allocation,
+and the whole page is verified right before it is unmapped. On detection the library prints
+an error message and calls `abort()`.
+
+The features can be disabled with profile and environment options
+`canary=` / `LIBASLRMALLOC_CANARY` and `waf_check=` / `LIBASLRMALLOC_WAF_CHECK`.
+Setting `fill_junk=` / `LIBASLRMALLOC_FILL_JUNK` to an empty character disables the
+write-after-free checks (but not the canaries). Size classes of 16 and 32 bytes don't have
+canaries, because the canary would be a large fraction of the slab.
+
 Some Glibc specific deviations (`malloc(0)`, `calloc(X, Y)` where X * Y == 0, `errno` handling of `posix_memalign()`) are configurable
 to help portability to non-Glibc systems. For normal use, it's better to match Glibc in such cases.
 
@@ -91,11 +120,6 @@ For some loss of memory (which is secondary), further low bits of the start addr
 
 For x86-64, even the 16 bytes alignment could be made optional (are there any hard alignment restrictions? performance does not count).
 Glibc uses 8 bytes alignment by default.
-
-In case memory next to the allocation is filled with junk characters, `free()` should check that they are intact.
-
-Also when memory slab is reused on allocation, the memory could be checked for writes after `free()` by the previous user.
-Even all free blocks could be checked in the same page.
 
 Randomization function for allocation of slabs by scrambling the bitmap is weak.
 The goal is

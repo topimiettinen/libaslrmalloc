@@ -131,3 +131,21 @@ test_9 = executable('test_9',
 test('test_9a', test_9, args: ['cat', '/proc/self/maps'])
 test('test_9b', test_9, should_fail: true, args: [])
 test('test_9c', test_9, should_fail: true, args: ['/doesnotexist'])
+
+# Test disabled canary and write-after-free checks
+test_10 = executable('test_10',
+  'libaslrmalloc.c',
+  dependencies: dl,
+  c_args: [cflags, '-DDEBUG', '-DROUNDS1=1', '-DROUNDS2=1'],
+)
+test('test_10', test_10, env: [
+  'LIBASLRMALLOC_CANARY=0',
+  'LIBASLRMALLOC_WAF_CHECK=0',
+  ]
+)
+
+# Test canaries without junk filling
+test('test_11', test_10, env: [
+  'LIBASLRMALLOC_FILL_JUNK=',
+  ]
+)
