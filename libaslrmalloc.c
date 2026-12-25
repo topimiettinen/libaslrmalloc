@@ -546,10 +546,17 @@ static void check_slot_junk(const struct small_pagelist *p,
 
 	for (unsigned int i = 0; i < fill_size / sizeof(*word); i++) {
 		if (word[i] != pattern) {
+			/*
+			  Proven to run by the forked test children, which
+			  die with SIGABRT, but gcov can't record a process
+			  which dies inside the library.
+			*/
+			/* LCOV_EXCL_START */
 			fprintf(stderr,
 				"libaslrmalloc: write after free detected at %p\n",
 				&word[i]);
 			abort();
+			/* LCOV_EXCL_STOP */
 		}
 	}
 }
@@ -583,10 +590,17 @@ static void check_slot_canary(const struct small_pagelist *p,
 
 	if (word[slab_size / sizeof(*word) - 1] !=
 	    mix64(p->junk_secret ^ 0xD1B54A32D192ED03UL, slot)) {
+		/*
+		  Proven to run by the forked test children, which
+		  die with SIGABRT, but gcov can't record a process
+		  which dies inside the library.
+		*/
+		/* LCOV_EXCL_START */
 		fprintf(stderr,
 			"libaslrmalloc: canary mismatch, buffer overflow detected at %p\n",
 			&word[slab_size / sizeof(*word) - 1]);
 		abort();
+		/* LCOV_EXCL_STOP */
 	}
 }
 
@@ -1791,9 +1805,12 @@ void abort(void) {
 #ifdef __GCOV__
 	__gcov_dump();
 #endif
+	// Runs after the final dump, unrecordable
+	/* LCOV_EXCL_START */
 	signal(SIGABRT, SIG_DFL);
 	raise(SIGABRT);
 	_exit(SIGABRT);
+	/* LCOV_EXCL_STOP */
 }
 #endif // !LIBC
 
@@ -2064,6 +2081,11 @@ int main(void) {
 				assert(ptr);
 				memset(ptr, 0xA5,
 				       malloc_usable_size(ptr) + CANARY_SIZE);
+				// Record the child's counters before free()
+				// aborts inside the library
+#ifdef __GCOV__
+				__gcov_dump();
+#endif
 				free(ptr);
 				_exit(0);
 			}
@@ -2086,6 +2108,9 @@ int main(void) {
 				// Write after free()
 				memset(ptr, 0x41, 16);
 				// Sweep of the page detects it
+#ifdef __GCOV__
+				__gcov_dump();
+#endif
 				free(ptr2);
 				_exit(0);
 			}
