@@ -35,11 +35,9 @@ jobs:
     - name: Setup
       run: meson setup builddir/ -Db_coverage=true
     - name: Install build-wrapper
-      run: |
-        curl -sSLo --proto "=https" build-wrapper.zip https://sonarcloud.io/static/cpp/build-wrapper-linux-x86.zip
-        unzip -q build-wrapper.zip
+      uses: SonarSource/sonarqube-scan-action/install-build-wrapper@df8fcbf68e4d0aa897a60b23717c13dec6bfe079 # v9.0.0
     - name: Run build-wrapper
-      run: build-wrapper-linux-x86/build-wrapper-linux-x86-64 --out-dir ${{ env.BUILD_WRAPPER_OUT_DIR }} meson compile -C builddir/ -v
+      run: build-wrapper-linux-x86-64 --out-dir ${{ env.BUILD_WRAPPER_OUT_DIR }} meson compile -C builddir/ -v
     - name: Test
       run: meson test -C builddir/ -v
     - name: Coverage
