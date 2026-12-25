@@ -29,9 +29,11 @@ jobs:
         fetch-depth: 0
     - name: Install packages
       run: sudo apt-get install build-essential gcc clang meson python3
-    - name: Install gcovr 5.0
+    - name: Install gcovr
       run: |
-        pip install gcovr==5.0 # 5.1 is not supported
+        # 5.x can't parse gcov output of current gcc; SonarSource's
+        # gcovr example uses 8.8
+        pip install gcovr==8.8
     - name: Setup
       run: meson setup builddir/ -Db_coverage=true
     - name: Install build-wrapper
@@ -41,9 +43,7 @@ jobs:
     - name: Test
       run: meson test -C builddir/ -v
     - name: Coverage
-      run: |
-        ninja coverage -C builddir/ -v
-        gcovr --sonarqube > builddir/coverage.xml
+      run: gcovr --sonarqube > builddir/coverage.xml
     - name: Run sonar-scanner
       env:
         GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
@@ -52,4 +52,4 @@ jobs:
       with:
         args: >
           -Dsonar.cfamily.build-wrapper-output=${{ env.BUILD_WRAPPER_OUT_DIR }}
-          -Dsonar.cfamily.gcov.reportsPath=builddir/meson-logs
+          -Dsonar.coverageReportPaths=builddir/coverage.xml
