@@ -39,9 +39,10 @@ jobs:
           allowed-endpoints: >
             api.github.com:443
             api.osv.dev:443
-            api.securityscorecards.dev:443
+            api.scorecard.dev:443
             bestpractices.coreinfrastructure.org:443
             fulcio.sigstore.dev:443
+            ghcr.io:443
             github.com:443
             oauth2.sigstore.dev:443
             oss-fuzz-build-logs.storage.googleapis.com:443
@@ -54,7 +55,7 @@ jobs:
           persist-credentials: false
 
       - name: "Run analysis"
-        uses: ossf/scorecard-action@dc50aa9510b46c811795eb24b2f1ba02a914e534 # v2.3.3
+        uses: ossf/scorecard-action@23f22cd43608bae7a1f1fa2603d7314dee9538a5 # v2.6.0
         with:
           results_file: results.sarif
           results_format: sarif
@@ -72,6 +73,9 @@ jobs:
           #   - `publish_results` will always be set to `false`, regardless
           #     of the value entered here.
           publish_results: true
+          # Fail the step if the Scorecard API rejects the results. See:
+          # https://github.com/ossf/scorecard-action#when-publishing-fails
+          fail_on_publish_error: true
 
       # Upload the results as artifacts (optional). Commenting out will disable uploads of run results in SARIF
       # format to the repository Actions tab.
