@@ -6,6 +6,10 @@ on:
       - master
   pull_request:
       types: [opened, synchronize, reopened]
+  # Keep the SonarCloud token active during dormant periods: it's removed
+  # after 60 days without analysis.
+  schedule:
+    - cron: '33 5 1 * *'
 name: SonarCloud
 
 permissions:
