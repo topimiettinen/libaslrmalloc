@@ -56,7 +56,10 @@ jobs:
       matrix:
         env:
           - { CC: "gcc" }
-          - { CC: "clang" }
+          # Clang only links the sanitizer runtime into executables,
+          # not shared libraries: allow undefined symbols in
+          # libaslrmalloc.so
+          - { CC: "clang", MESON_EXTRA_SETUP_ARGS: "-Db_lundef=false" }
     env: ${{ matrix.env }}
     steps:
       - name: Harden Runner
@@ -71,7 +74,7 @@ jobs:
       - name: Install packages
         run: sudo apt-get install build-essential gcc clang meson libubsan1
       - name: Setup
-        run: meson setup builddir/ -Db_sanitize=undefined
+        run: meson setup builddir/ -Db_sanitize=undefined $MESON_EXTRA_SETUP_ARGS
       - name: Compile with (${{ env.CC }})
         run: meson compile -C builddir/ -v
       - name: Test
