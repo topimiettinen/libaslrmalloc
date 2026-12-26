@@ -21,12 +21,15 @@ jobs:
         allowed-endpoints: >
           api.codecov.io:443
           api.github.com:443
+          archive.ubuntu.com:443
           azure.archive.ubuntu.com:80
           cli.codecov.io:443
           files.pythonhosted.org:443
           github.com:443
           pypi.org:443
+          security.ubuntu.com:443
           storage.googleapis.com:443
+          us-east-1.ec2.archive.ubuntu.com:443
     - name: Checkout
       uses: actions/checkout@a5ac7e51b41094c92402da3b24376905380afc29 # v4.1.6
       with:
