@@ -45,3 +45,37 @@ jobs:
         run: meson compile -C builddir/ -v
       - name: Test
         run: meson test -C builddir/ -v
+
+  # Detect undefined behavior: UBSan is compatible with an
+  # LD_PRELOAD malloc replacement because it doesn't interpose the
+  # allocator, unlike ASan and valgrind
+  ubsan:
+    runs-on: ubuntu-latest
+    strategy:
+      fail-fast: false
+      matrix:
+        env:
+          - { CC: "gcc" }
+          - { CC: "clang" }
+    env: ${{ matrix.env }}
+    steps:
+      - name: Harden Runner
+        uses: step-security/harden-runner@17d0e2bd7d51742c71671bd19fa12bdc9d40a3d6 # v2.8.1
+        with:
+          egress-policy: block
+          allowed-endpoints: >
+            azure.archive.ubuntu.com:80
+            github.com:443
+      - name: Checkout
+        uses: actions/checkout@a5ac7e51b41094c92402da3b24376905380afc29 # v4.1.6
+      - name: Install packages
+        run: sudo apt-get install build-essential gcc clang meson libubsan1
+      - name: Setup
+        run: meson setup builddir/ -Db_sanitize=undefined
+      - name: Compile with (${{ env.CC }})
+        run: meson compile -C builddir/ -v
+      - name: Test
+        run: meson test -C builddir/ -v
+        env:
+          # Fail the tests on the first report instead of only logging it
+          UBSAN_OPTIONS: 'halt_on_error=1:print_stacktrace=1'
