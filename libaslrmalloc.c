@@ -1795,6 +1795,9 @@ static void check_align(void *ptr, size_t align) {
   allocates with malloc(), which would deadlock on the malloc lock
   already held by free() inside the library.
 */
+#if defined(__GCOV__) || defined(ASLRMALLOC_GCOV)
+extern void __gcov_dump(void);
+#endif
 void abort(void) {
 	// Only runs in processes dying without exit handlers, after
 	// their final gcov dump: unrecordable
