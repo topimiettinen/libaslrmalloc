@@ -30,8 +30,18 @@ jobs:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
           TAG: ${{ github.ref_name }}
         run: |
+          # Extract the release notes of this version from NEWS.md
+          awk -v ver="${TAG#v}" '
+            $1 == "##" && $2 == "Version" && $3 == ver { found = 1; next }
+            found && $1 == "##" { exit }
+            found { print }
+          ' NEWS.md > "$RUNNER_TEMP/notes.md"
+          if ! grep -q . "$RUNNER_TEMP/notes.md"; then
+            echo "No release notes for $TAG in NEWS.md" >&2
+            exit 1
+          fi
           if [[ "$TAG" == *-rc* ]]; then
-            gh release create "$TAG" --prerelease
+            gh release create "$TAG" --prerelease -F "$RUNNER_TEMP/notes.md"
           else
-            gh release create "$TAG"
+            gh release create "$TAG" -F "$RUNNER_TEMP/notes.md"
           fi
