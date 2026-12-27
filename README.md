@@ -221,4 +221,4 @@ and documented in [NEWS.md](NEWS.md).
 
 ## Security and vulnerability reporting policy
 
-TODO: just open GitHub issues for now
+See [SECURITY.md](SECURITY.md).
