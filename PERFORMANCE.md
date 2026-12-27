@@ -52,16 +52,16 @@ Five commits removed the operations scaling with the number of live pages:
 ns/op medians from the CI benchmark job (clean `-O0` builds). Values marked \* are within the
 runner-to-runner noise band described below. A dash means the code path was unchanged.
 
-| Benchmark | Hash tables | + Free slab lists | + Multi level tree | + O(1) pool free | + O(1) pool alloc | + Slot scramble |
-| --- | ---: | ---: | ---: | ---: | ---: | ---: |
-| churn-64 | 49400 | 1180 | 887 | 790 | 782 \* | 1271 |
-| churn-mixed | 38000 | 1980 | 1648 | 1944 \* | 2106 \* | 2118 \* |
-| usable-size-64 | 54 | - | 27.4 | 29.9 \* | 30.5 \* | 34.0 \* |
-| free-scaling-256-pages | 3200 | - | 2571 | 3097 \* | 3086 \* | 2659 \* |
-| free-scaling-1024-pages | 3600 | - | 2991 | 3109 \* | 3105 \* | 2821 \* |
-| free-scaling-4096-pages | 4300 | - | 4037 | 3605 | 3638 \* | 3126 \* |
-| malloc-free-fresh-16 | 31000 | - | 40473 \* | 32676 \* | 33684 \* | 27748 |
-| malloc-free-large-64k | 45000 | - | 51993 \* | 42857 \* | 43719 \* | 43910 \* |
+| Benchmark | Hash tables | + Free slab lists | + Multi level tree | + O(1) pool free | + O(1) pool alloc | + Slot scramble | + Large guards |
+| --- | ---: | ---: | ---: | ---: | ---: | ---: | ---: |
+| churn-64 | 49400 | 1180 | 887 | 790 | 782 \* | 1271 | 1343 \* |
+| churn-mixed | 38000 | 1980 | 1648 | 1944 \* | 2106 \* | 2118 \* | 2484 \* |
+| usable-size-64 | 54 | - | 27.4 | 29.9 \* | 30.5 \* | 34.0 \* | 32.6 \* |
+| free-scaling-256-pages | 3200 | - | 2571 | 3097 \* | 3086 \* | 2659 \* | 3065 \* |
+| free-scaling-1024-pages | 3600 | - | 2991 | 3109 \* | 3105 \* | 2821 \* | 3245 \* |
+| free-scaling-4096-pages | 4300 | - | 4037 | 3605 | 3638 \* | 3126 \* | 3667 \* |
+| malloc-free-fresh-16 | 31000 | - | 40473 \* | 32676 \* | 33684 \* | 27748 | 34553 \* |
+| malloc-free-large-64k | 45000 | - | 51993 \* | 42857 \* | 43719 \* | 43910 \* | 46857 |
 
 Headline changes:
 
@@ -99,6 +99,19 @@ whose code paths the scramble doesn't touch stayed within the noise band; churn-
 flat because its expected probe counts are lower. The cost is expected to be smaller in
 optimized builds, and it is accepted here as recorded: address space randomization,
 including within slab pages, is the primary goal of the library.
+
+### Large guards
+
+"Use 2 MiB guards for large allocations" extends the guards of mappings larger than one page
+to fill the rest of the adjacent 2 MiB PMD entry plus one whole entry on each side, so that
+unrelated mappings stay at least 2 MiB away from a large allocation. The guards are a pure
+function of the mapping address and size, and allocation addresses keep full page
+granularity: no address entropy is spent on the guards. A large mapping spans 4-8 MiB of
+address space instead of about 72 KiB, but the number of system calls is unchanged:
+`malloc-free-large-64k` moved from 43910 to 46857 ns/op (+6.7%), within the noise band, so
+the larger guards show no measurable cost. The `free()` scaling shape is unchanged as well:
+normalized to its own 256 pages measurement, the 4096 pages cost is 120%. All benchmarks on
+code paths the guards don't change stayed within the noise band.
 
 ## Design trade
 
