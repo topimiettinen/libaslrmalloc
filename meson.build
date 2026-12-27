@@ -155,3 +155,22 @@ test('test_11', test_10, env: [
   'LIBASLRMALLOC_FILL_JUNK=',
   ]
 )
+
+#
+# Benchmarks
+#
+# Not run by the default `meson test`: use `meson test -C builddir/
+# --benchmark`. The numbers are informational, only assertion
+# failures fail the run. The production configuration (no -DDEBUG)
+# is measured, and a second run with LIBASLRMALLOC_PASSTHROUGH=1
+# provides a libc baseline with the same binary.
+#
+perf = executable('perf',
+  'tests/perf.c',
+  'libaslrmalloc.c',
+  dependencies: [dl, threads],
+  c_args: cflags,
+)
+benchmark('perf', perf, timeout: 300)
+benchmark('perf-passthrough', perf,
+  env: ['LIBASLRMALLOC_PASSTHROUGH=1'], timeout: 300)

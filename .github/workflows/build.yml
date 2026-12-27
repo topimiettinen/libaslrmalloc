@@ -88,6 +88,36 @@ jobs:
       - name: Test
         run: meson test -C builddir/ -v
 
+  # Performance benchmarks: informational only, numbers from
+  # shared runners are noisy. Runs the meson benchmarks (not
+  # part of the default test suite), first against libaslrmalloc
+  # and then, with passthrough to libc, as a baseline.
+  benchmark:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Harden Runner
+        uses: step-security/harden-runner@2729a7c62761011636927c1fdd6ae297c79cf96c # v2.24.1
+        with:
+          egress-policy: block
+          allowed-endpoints: >
+            archive.ubuntu.com:443
+            azure.archive.ubuntu.com:80
+            github.com:443
+            security.ubuntu.com:443
+            us-east-1.ec2.archive.ubuntu.com:443
+      - name: Checkout
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: Install packages
+        run: sudo apt-get install build-essential gcc meson
+      - name: Setup
+        run: meson setup builddir/
+      - name: Compile
+        run: meson compile -C builddir/ -v
+      - name: Benchmark
+        run: meson test -C builddir/ --benchmark -v
+
   # Detect undefined behavior: UBSan is compatible with an
   # LD_PRELOAD malloc replacement because it doesn't interpose the
   # allocator, unlike ASan and valgrind
