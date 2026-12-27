@@ -79,6 +79,20 @@ This also applies to old memory in `realloc()`.
 Unmapping and filling can help find use-after-free ([CWE-416](https://cwe.mitre.org/data/definitions/416.html)) bugs.
 Filling can be turned off at runtime.
 
+### Performance
+
+The costs of `malloc()`, `free()` and `malloc_usable_size()` don't grow with the number of
+live pages: `malloc()` finds a page with a free slab from the free slabs lists, `free()` and
+`malloc_usable_size()` find the page of a pointer with a few multi level page table lookups,
+and freeing the page table entries of a freed page is constant time. Mapping and unmapping
+a page also updates the multi level page table, paying for the table insert or delete with
+the expansion or collapsing of the middle tables.
+
+The remaining per page costs are deliberate security features: `getrandom()` is called for
+every page address, every mapping is surrounded by guard pages, `free()` immediately unmaps
+the page and sweeps the canaries and patterns of the whole page. The benchmark methodology
+and measurements are documented in [PERFORMANCE.md](PERFORMANCE.md).
+
 ### Canaries and write-after-free detection
 
 Slabs of size classes of 64 bytes and larger have a canary at the end of the slab.
