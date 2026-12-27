@@ -23,7 +23,15 @@ jobs:
 
       - name: Checkout
         uses: actions/checkout@a5ac7e51b41094c92402da3b24376905380afc29 # v4.1.6
-      - name: Release
-        uses: softprops/action-gh-release@69320dbe05506a9a39fc8ae11030b214ec2d1f87 # v2.0.5
         with:
-          prerelease: ${{ contains(github.ref_name, '-rc') }}
+          persist-credentials: false
+      - name: Release
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          TAG: ${{ github.ref_name }}
+        run: |
+          if [[ "$TAG" == *-rc* ]]; then
+            gh release create "$TAG" --prerelease
+          else
+            gh release create "$TAG"
+          fi

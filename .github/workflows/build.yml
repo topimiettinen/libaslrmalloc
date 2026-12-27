@@ -40,6 +40,8 @@ jobs:
             us-east-1.ec2.archive.ubuntu.com:443
       - name: Checkout
         uses: actions/checkout@a5ac7e51b41094c92402da3b24376905380afc29 # v4.1.6
+        with:
+          persist-credentials: false
       - name: Install packages
         run: sudo apt-get install build-essential gcc clang meson
       - name: Setup
@@ -77,6 +79,8 @@ jobs:
             us-east-1.ec2.archive.ubuntu.com:443
       - name: Checkout
         uses: actions/checkout@a5ac7e51b41094c92402da3b24376905380afc29 # v4.1.6
+        with:
+          persist-credentials: false
       - name: Install packages
         run: sudo apt-get install build-essential gcc clang meson libubsan1
       - name: Setup
