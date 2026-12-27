@@ -2700,11 +2700,16 @@ int main(void) {
 	/*
 	  Test too large alignment. On 5 level paging systems (57
 	  virtual address bits) also a 1 TB alignment is available, so
-	  accept either ENOMEM or a correctly aligned pointer.
+	  accept either ENOMEM or a correctly aligned pointer. The
+	  alignment is read through a volatile variable so that the
+	  compiler can't see it as an oversized constant and warn.
 	*/
-	ptr = aligned_alloc((size_t)1024 * 1024 * 1024 * 1024 * 1024, 8192);
+	volatile size_t huge_alignment =
+		(size_t)1024 * 1024 * 1024 * 1024 * 1024;
+
+	ptr = aligned_alloc(huge_alignment, 8192);
 	if (ptr) {
-		check_align(ptr, (size_t)1024 * 1024 * 1024 * 1024 * 1024);
+		check_align(ptr, huge_alignment);
 		free(ptr);
 	} else {
 		assert(errno == ENOMEM);
