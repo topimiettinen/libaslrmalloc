@@ -243,9 +243,11 @@ static void get_guard_sizes(unsigned long addr, size_t size,
 			    unsigned long *lower_guard,
 			    unsigned long *upper_guard) {
 	if (size > PAGE_SIZE) {
+		unsigned long end_offset = (addr + size) & ~PMD_MASK;
+
 		*lower_guard = PMD_SIZE + (addr & ~PMD_MASK);
 		*upper_guard = PMD_SIZE +
-			(-(addr + size) & ~PMD_MASK);
+			((PMD_SIZE - end_offset) & ~PMD_MASK);
 	} else {
 		*lower_guard = PAGE_SIZE;
 		*upper_guard = PAGE_SIZE;
