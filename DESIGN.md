@@ -68,6 +68,10 @@ The page tables of small slab pages also stay in per size class lists, and the p
 slabs in separate lists, so `malloc()` finds a page with a free slab without scanning the pages.
 
 New memory is allocated with `mmap()` and the address of the new memory is randomized with `getrandom()`.
+On Linux 6.11 and newer with glibc 2.41 and newer, `getrandom()` is served by the vDSO from
+a per-thread ChaCha20 state without a syscall; on older systems it is a syscall per draw.
+A userspace randomness pool is not implemented: the kernel and libc already provide it,
+and duplicating it would add fork and thread safety risk.
 Flag `MAP_FIXED_NOREPLACE` is used to avoid mapping new memory over an existing memory mapping.
 If the kernel rejects the address, `mmap()` is retried with a new random address.
 In the 47 bit address space available on many 64 bit processors, this should happen very rarely.

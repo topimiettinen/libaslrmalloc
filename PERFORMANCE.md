@@ -138,3 +138,9 @@ changes.
 - Every page address is randomized with `getrandom()`, every mapping is surrounded by guard
   pages and freed memory is immediately unmapped: per page costs which dominate the
   absolute numbers, by design.
+- On Linux 6.11 and newer with glibc 2.41 and newer, `getrandom()` is served by the vDSO
+  from a per-thread ChaCha20 state without a syscall; on older systems it is a syscall per
+  draw. An strace profile of the benchmark binary (December 2026, with the fast path
+  active) attributes 44% of the syscall time to `munmap()`, 35% to `mprotect()` and 21%
+  to `mmap()`, with three `getrandom()` syscalls for the whole run: the mapping
+  operations, not randomness, dominate the syscall cost.
