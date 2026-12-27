@@ -39,7 +39,11 @@ All slabs in a page are same size. Slabs come from a single page, so slabs in di
 The slabs are not resized and multiple slabs can't be allocated together,
 so if more memory is requested with `realloc()`, a new, larger slab is allocated.
 A small bitmap in each page table entry is used to account allocations and deallocations for a slab page.
-Entries are allocated from the bitmap in (weak) random order.
+Entries are allocated from the bitmap in the order of a keyed permutation of the slot indexes:
+a four round Feistel network over the smallest power of two index range, with the round keys
+derived from a per page secret. Without the secret, the permutation can't be solved from a few
+observed allocations, so previous or future allocations in the same slab page can't be
+determined from observed addresses either.
 
 Large allocations starting from 2049 bytes are allocated and freed at page granularity.
 
@@ -147,15 +151,6 @@ For some loss of memory (which is secondary), further low bits of the start addr
 For x86-64, even the 16 bytes alignment could be made optional (are there any hard alignment restrictions? performance does not count).
 Glibc uses 8 bytes alignment by default.
 
-Randomization function for allocation of slabs by scrambling the bitmap is weak.
-The goal is
-that, given an address of an allocated memory block, it's impossible
-to determine addresses of previous or future allocations in the same
-slab page without knowing the secret (which is not in the same
-page). This is also helped by having a separate state for each slab
-page. Of course the number of entries in a page is always very
-small.
-  
 Statistics of real usage patterns should be considered. If an application is not using a lot of small allocations,
 the slab mechanism could be dropped and full pages would be always allocated, so each allocation would be truly separate from others.
 This wastes memory but could be acceptable with some applications.
