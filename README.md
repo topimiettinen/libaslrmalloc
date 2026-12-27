@@ -216,7 +216,8 @@ Low memory tests could be added in the future to test further code paths.
 
 ## Releases
 
-TODO: probably SemVer, git tags
+Releases are identified with [SemVer](https://semver.org/) git tags
+and documented in [NEWS.md](NEWS.md).
 
 ## Security and vulnerability reporting policy
 
