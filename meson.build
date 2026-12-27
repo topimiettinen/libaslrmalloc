@@ -3,7 +3,7 @@
 project('libaslrmalloc',
   'c',
   version: '1.0.0-alpha',
-  meson_version: '>=0.52.1',
+  meson_version: '>=0.56.0',
   license: ['LGPL-2.1-or-later', 'BSD-3-Clause'],
 )
 
@@ -49,8 +49,7 @@ libaslrmallocrun = executable('libaslrmallocrun',
 # Tests
 #
 
-# Change this to project_source_root when we upgrade to meson 0.56 or higher
-test_profile_dir = meson.source_root() / 'tests'
+test_profile_dir = meson.project_source_root() / 'tests'
 test_1 = executable('test_1',
   'libaslrmalloc.c',
   dependencies: dl,
