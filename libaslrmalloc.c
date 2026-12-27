@@ -986,9 +986,11 @@ static struct small_pagelist *pagetable_new(struct small_pagelist **pagetable,
 
 		/*
 		  Mark allocation for the page table entry for
-		  managing the page itself in the bitmap.
+		  managing the page itself in the bitmap. The last
+		  index is deliberate: pagetable_free() finds the
+		  entry which manages a page in its last slot,
+		  without scanning the page.
 		*/
-		// TODO offset could be randomized instead of last index
 		unsigned int offset = last_index(size);
 		struct small_pagelist *new;
 
@@ -1671,7 +1673,8 @@ static __attribute__((constructor)) void init(void) {
 		bitmap_set(&temp_bitmap, i);
 
 	// Mark allocation for initial internal page tables in the bitmap.
-	// TODO offset could be randomized instead of last index
+	// The last index is deliberate: pagetable_free() finds the entry
+	// which manages a page in its last slot, without scanning the page.
 	bitmap_set(&temp_bitmap, last_offset);
 	state->pagetables = ptr_to_offset_in_page(pagetables, pages_index,
 						  last_offset);
