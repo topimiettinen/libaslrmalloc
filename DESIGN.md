@@ -72,6 +72,10 @@ Flag `MAP_FIXED_NOREPLACE` is used to avoid mapping new memory over an existing 
 If the kernel rejects the address, `mmap()` is retried with a new random address.
 In the 47 bit address space available on many 64 bit processors, this should happen very rarely.
 Depending on alignment restrictions (minimum default 16 bytes), also the low bits are randomized when possible.
+Every mapping is surrounded by `PROT_NONE` guard pages, to keep other mappings from getting
+too near. For large allocations the guards also fill the rest of the adjacent 2 MiB CPU page
+table entries and one whole entry on each side: other mappings are kept at least 2 MiB away,
+and the guards only affect the kernel's internal VMA structures, not CPU page tables.
 
 Using this library on 32 bit systems may be a bad idea.
 
@@ -167,11 +171,6 @@ The bottleneck could then be that then also page table allocator would need a mu
 Debugging could be more robust in multithread environment and early library startup.
 
 In case a huge alignment (bad for ASLR) is requested, hugepages could be used for `posix_memalign()` and `aligned_alloc()`.
-
-Guard pages (`mprotect(,, PROT_NONE)`) are used before and after the allocated pages, to prevent other mappings getting too near.
-Maybe the guard pages could be even larger than one page, for example fill the entire 2MB page table entry, especially for large allocations.
-If they hold a small number of large items (as opposed to large number of small items), a small guard may not be enough.
-That should only affect kernel's internal VMA structures, not CPU page tables.
 
 On Intel CPUs, `pkey_mprotect()` could be used to protect internal structures with [pkeys](https://man7.org/linux/man-pages/man7/pkeys.7.html) (weakly).
 

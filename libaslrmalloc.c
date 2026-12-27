@@ -68,6 +68,10 @@
 #define PAGE_SIZE (1 << PAGE_BITS)
 #define PAGE_MASK (~(PAGE_SIZE - 1))
 #define PAGE_ALIGN_UP(size) (((size) + (PAGE_SIZE - 1)) & PAGE_MASK)
+// Bits of a CPU page table directory entry with 4 KiB pages: 2 MiB
+#define PMD_BITS 21
+#define PMD_SIZE (1 << PMD_BITS)
+#define PMD_MASK (~(PMD_SIZE - 1))
 
 // TODO assumes 64 bit longs
 #define ULONG_BITS 6
@@ -225,13 +229,27 @@ static void *(*libc_pvalloc)(size_t);
 #define DPRINTF_BM(format, ...) do { } while (0)
 #endif
 
-// TODO Maybe the guard pages could be even larger than one page, for
-// example fill the entire 2MB page table entry, especially for large
-// allocations. If they hold a small number of large items (as opposed
-// to large number of small items), a small guard may not be enough.
-static unsigned long get_guard_size(size_t size) {
-	(void)size;
-	return PAGE_SIZE;
+/*
+  Guards prevent other mappings from getting too near an allocation.
+  Page sized mappings (slab and internal pool pages) get one page of
+  guards on each side. Larger mappings (large allocations) also fill
+  the rest of the adjacent 2 MiB CPU page table entries and one whole
+  entry on each side: other mappings are kept at least 2 MiB away
+  from a large allocation, and the guards need only a few page table
+  entries. The guards are a pure function of the mapping address and
+  size, so that free() can recompute them.
+*/
+static void get_guard_sizes(unsigned long addr, size_t size,
+			    unsigned long *lower_guard,
+			    unsigned long *upper_guard) {
+	if (size > PAGE_SIZE) {
+		*lower_guard = PMD_SIZE + (addr & ~PMD_MASK);
+		*upper_guard = PMD_SIZE +
+			(-(addr + size) & ~PMD_MASK);
+	} else {
+		*lower_guard = PAGE_SIZE;
+		*upper_guard = PAGE_SIZE;
+	}
 }
 
 /*
@@ -263,7 +281,6 @@ static unsigned int randomize_int(unsigned int start, unsigned int end) {
 */
 static void *mmap_random(size_t size, unsigned long extra_mask) {
 	unsigned long stack = (unsigned long)__builtin_frame_address(0);
-	unsigned long guard_size = get_guard_size(size);
 	for (;;) {
 		unsigned long addr;
 		get_random(&addr, malloc_getrandom_bytes);
@@ -271,19 +288,22 @@ static void *mmap_random(size_t size, unsigned long extra_mask) {
 		addr <<= PAGE_BITS;
 		addr &= malloc_random_address_mask & extra_mask;
 
+		unsigned long lower_guard, upper_guard;
+		get_guard_sizes(addr, size, &lower_guard, &upper_guard);
+
 		/*
 		  Don't exceed VA space, get too close to the stack
 		  or try use too low addresses.
 		*/
-		if (addr + size + guard_size > (1ULL << malloc_user_va_space_bits) ||
-		    (addr + size + guard_size >= stack - STACK_ZONE &&
-		     addr - guard_size <= stack + STACK_ZONE) ||
-		    addr < LOW_ZONE)
+		if (addr + size + upper_guard >
+		    (1ULL << malloc_user_va_space_bits) ||
+		    (addr + size + upper_guard >= stack - STACK_ZONE &&
+		     addr - lower_guard <= stack + STACK_ZONE) ||
+		    addr - lower_guard < LOW_ZONE)
 			continue;
 
-		addr -= guard_size;
-
-		void *ret = mmap((void *)addr, size + 2 * guard_size,
+		void *ret = mmap((void *)(addr - lower_guard),
+				 size + lower_guard + upper_guard,
 				 PROT_READ | PROT_WRITE,
 				 MAP_ANONYMOUS | MAP_FIXED_NOREPLACE | MAP_PRIVATE,
 				 -1, 0);
@@ -299,24 +319,27 @@ static void *mmap_random(size_t size, unsigned long extra_mask) {
 			continue;
 		}
 
-		unsigned long lower_guard = (unsigned long)ret;
-		int r = mprotect((void *)lower_guard, guard_size, PROT_NONE);
+		unsigned long lower_guard_addr = (unsigned long)ret;
+		int r = mprotect((void *)lower_guard_addr, lower_guard,
+				 PROT_NONE);
 		if (r < 0) {
 			perror("mprotect lower guard");
 			abort();
 		}
 
-		unsigned long higher_guard = (unsigned long)ret + guard_size +
-			size;
-		r = mprotect((void *)higher_guard, guard_size, PROT_NONE);
+		unsigned long higher_guard_addr = (unsigned long)ret +
+			lower_guard + size;
+		r = mprotect((void *)higher_guard_addr, upper_guard,
+			     PROT_NONE);
 		if (r < 0) {
 			perror("mprotect higher guard");
 			abort();
 		}
 
-		ret = (void *)((unsigned long)ret + guard_size);
-		DPRINTF("returning %p, guard pages at %lx+%lu, %lx+%lu\n", ret,
-			lower_guard, guard_size, higher_guard, guard_size);
+		ret = (void *)((unsigned long)ret + lower_guard);
+		DPRINTF("returning %p, guards at %lx+%lu, %lx+%lu\n", ret,
+			lower_guard_addr, lower_guard, higher_guard_addr,
+			upper_guard);
 		return ret;
 	}
 }
@@ -1071,9 +1094,11 @@ static void pagetable_free(struct small_pagelist **pagetable,
 		check_entries = bitmap_bits(1 << (p->index + MIN_ALLOC_BITS));
 
 	if (bitmap_is_empty(p->bitmap, check_entries)) {
-		unsigned long guard_size = get_guard_size(PAGE_SIZE);
-		DPRINTF("unmap pagetable %p (guards %lu)\n", p->page,
-			guard_size);
+		unsigned long lower_guard, upper_guard;
+		get_guard_sizes((unsigned long)p->page, PAGE_SIZE,
+				&lower_guard, &upper_guard);
+		DPRINTF("unmap pagetable %p (guards %lu+%lu)\n", p->page,
+			lower_guard, upper_guard);
 		/*
 		  Because the page may contain the entry for
 		  managing itself, grab next entry pointer before
@@ -1084,8 +1109,8 @@ static void pagetable_free(struct small_pagelist **pagetable,
 		// Remove from the list of pages with free slots
 		pool_free_pages_remove(pagetable, p);
 		int r = munmap((void *)((unsigned long)p->page -
-					guard_size),
-			       PAGE_SIZE + 2 * guard_size);
+					lower_guard),
+			       PAGE_SIZE + lower_guard + upper_guard);
 		if (r < 0) {
 			perror("munmap");
 			abort();
@@ -2074,15 +2099,17 @@ void free(void *ptr) {
 		sweep_page(p, i);
 
 		if (bitmap_is_empty(p->bitmap, bits)) {
-			unsigned long guard_size =
-				get_guard_size(PAGE_SIZE);
+			unsigned long lower_guard, upper_guard;
+			get_guard_sizes((unsigned long)p->page,
+					PAGE_SIZE, &lower_guard,
+					&upper_guard);
 			// Immediately unmap pages
-			DPRINTF("unmap small %p (guards %lu)\n",
-				p->page, guard_size);
+			DPRINTF("unmap small %p (guards %lu+%lu)\n",
+				p->page, lower_guard, upper_guard);
 			int r = munmap(
 				(void *)((unsigned long)p->page -
-					 guard_size),
-				PAGE_SIZE + 2 * guard_size);
+					 lower_guard),
+				PAGE_SIZE + lower_guard + upper_guard);
 			if (r < 0) {
 				perror("munmap");
 				abort();
@@ -2117,12 +2144,15 @@ void free(void *ptr) {
 				 MIDDLE_PAGE_TYPE_MASK);
 
 		// Immediately unmap all freed memory
-		unsigned long guard_size = get_guard_size(p->size);
-		DPRINTF("unmap large %p +%lu + guard %lu\n", p->page,
-			p->size, guard_size);
+		size_t real_size = PAGE_ALIGN_UP(p->size);
+		unsigned long lower_guard, upper_guard;
+		get_guard_sizes((unsigned long)p->page, real_size,
+				&lower_guard, &upper_guard);
+		DPRINTF("unmap large %p +%lu + guards %lu+%lu\n", p->page,
+			p->size, lower_guard, upper_guard);
 		int r = munmap(
-			(void *)((unsigned long)p->page - guard_size),
-			p->size + 2 * guard_size);
+			(void *)((unsigned long)p->page - lower_guard),
+			real_size + lower_guard + upper_guard);
 		if (r < 0) {
 			perror("munmap");
 			abort();

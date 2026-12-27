@@ -21,6 +21,9 @@
 - aarch64 support.
 - Installation instructions for Debian, Fedora and Arch, including
   packaging files.
+- Large allocations are surrounded by guards which fill the adjacent
+  2 MiB CPU page table entries, keeping other mappings at least
+  2 MiB away.
 
 ### Fixes
 
