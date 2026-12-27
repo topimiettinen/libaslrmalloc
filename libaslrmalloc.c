@@ -42,7 +42,9 @@
 // For secure_getenv()
 #define _GNU_SOURCE
 #include <assert.h>
+#if defined(__x86_64__)
 #include <cpuid.h>
+#endif
 #include <dlfcn.h>
 #include <errno.h>
 #include <fcntl.h>
@@ -961,6 +963,47 @@ static void *temp_calloc(size_t nmemb, size_t size) {
 	return ret;
 }
 
+#if defined(__aarch64__)
+/*
+  Probe the number of user usable virtual address bits. aarch64
+  has no CPUID equivalent instruction available to user space,
+  so ask the kernel: try to map the highest pages below each
+  power of two, starting from 52 bits (the aarch64 maximum) and
+  going downwards. The first accepted address reveals the size of
+  the user address space. Unlike on x86_64, all of the bits are
+  available to user space.
+
+  Not compiled on x86_64 and thus not covered by the x86_64
+  coverage builds.
+*/
+/* LCOV_EXCL_START */
+static int probe_user_va_space_bits(void) {
+	for (unsigned int bits = 52; bits >= 33; bits--) {
+		// Two pages below the limit: with 52 bit LPA2 the
+		// highest page is reserved for the kernel
+		void *addr = (void *)((1UL << bits) - 2 * PAGE_SIZE);
+		void *ret = mmap(addr, PAGE_SIZE, PROT_NONE,
+				 MAP_ANONYMOUS | MAP_PRIVATE |
+				 MAP_FIXED_NOREPLACE,
+				 -1, 0);
+		if (ret == MAP_FAILED)
+			continue;
+
+		int r = munmap(ret, PAGE_SIZE);
+		if (r < 0) {
+			perror("munmap");
+			abort();
+		}
+
+		return bits;
+	}
+
+	// Conservative fallback
+	return 35;
+}
+/* LCOV_EXCL_STOP */
+#endif // __aarch64__
+
 /*
   Initialization of the global state.
 
@@ -993,6 +1036,26 @@ static __attribute__((constructor)) void init(void) {
 	char *junk = secure_getenv("LIBASLRMALLOC_FILL_JUNK");
 	if (junk)
 		malloc_fill_junk = *junk;
+
+	/*
+	  The internal data structures assume the compile time page
+	  size. On a kernel using a different page size (for example
+	  aarch64 with 16 KiB or 64 KiB pages), fall back to
+	  passthrough mode instead of misbehaving badly.
+
+	  The mismatch can't be triggered in CI: the page size always
+	  matches there.
+	*/
+	long page_size = sysconf(_SC_PAGESIZE);
+	if (page_size < 0 || (size_t)page_size != PAGE_SIZE) {
+		/* LCOV_EXCL_START */
+		fprintf(stderr,
+			"libaslrmalloc: unsupported page size %ld, "
+			"falling back to libc\n",
+			page_size);
+		malloc_passthrough = true;
+		/* LCOV_EXCL_STOP */
+	}
 
 	if (malloc_passthrough) {
 		libc_calloc = temp_calloc;
@@ -1029,21 +1092,38 @@ static __attribute__((constructor)) void init(void) {
 	}
 
 	/*
-	   Get number of virtual address bits with CPUID
-	   instruction. There are lots of different values from 36 to
-	   57 (https://en.wikipedia.org/wiki/X86).
-	 */
-	unsigned int eax, unused;
-	int r = __get_cpuid(0x80000008, &eax, &unused, &unused, &unused);
-
-	/*
 	  Calculate a mask for requesting random addresses so that the
-	  kernel should accept them.
+	  kernel should accept them. This needs the number of user
+	  usable virtual address bits, which depends on the
+	  architecture:
+
+	  - x86_64: CPUID leaf 0x80000008 reports the number of
+	    physical address bits. There are lots of different values
+	    from 36 to 57 (https://en.wikipedia.org/wiki/X86). The
+	    topmost bit is reserved for kernel space.
+
+	  - aarch64: user space has no CPUID equivalent, so the kernel
+	    is probed with mmap(). All of the probed bits are
+	    available to user space.
+
+	  - Other 64 bit architectures get a conservative value.
 	*/
 	malloc_user_va_space_bits = 36;
+#if defined(__x86_64__)
+	unsigned int eax, unused;
+	int r = __get_cpuid(0x80000008, &eax, &unused, &unused, &unused);
 	if (r == 1)
 		malloc_user_va_space_bits = ((eax >> 8) & 0xff);
+	// The topmost bit is reserved for kernel space
 	malloc_user_va_space_bits--;
+#elif defined(__aarch64__)
+	// No decrement: all of the probed bits are available to
+	// user space
+	malloc_user_va_space_bits = probe_user_va_space_bits();
+#else
+	// Conservative value for other 64 bit architectures
+	malloc_user_va_space_bits--;
+#endif
 	malloc_random_address_mask = ((1UL << malloc_user_va_space_bits) - 1) &
 		PAGE_MASK;
 

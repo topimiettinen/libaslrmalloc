@@ -34,6 +34,10 @@ For example, 1600 bytes fit in a slab of 2048 bytes. There's extra space of 2048
 allocation, but alignment needs to be taken care of as well.
 For 16 bytes (default) alignment, 448 / 16 = 28 different random positions are possible, yielding fractional randomization of 4.8 bits.
 
+aarch64 (64 bit ARM) is also supported: the number of user usable virtual address bits (39, 48 or 52) is probed with `mmap()` at startup. Unlike on x86_64, all of the bits are available to user space, giving one extra bit of entropy per allocation.
+
+The library assumes a page size of 4096 bytes. If the kernel uses a different page size (for example aarch64 with 16 KiB or 64 KiB pages), the library falls back to passthrough mode, forwarding all allocations to the C library's implementations.
+
 `libaslrmalloc` has also the following features:
 * drains kernel random bits pool
 * fragments memory layout, consuming more memory in kernel page tables

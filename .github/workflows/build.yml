@@ -51,6 +51,43 @@ jobs:
       - name: Test
         run: meson test -C builddir/ -v
 
+  # Native aarch64 build and test. GitHub offers free arm64
+  # hosted runners for public repositories. Also verifies the
+  # aarch64 specific virtual address space probing.
+  build-aarch64:
+    runs-on: ubuntu-24.04-arm
+    strategy:
+      fail-fast: false
+      matrix:
+        env:
+          - { CC: "gcc" }
+          - { CC: "clang" }
+    env: ${{ matrix.env }}
+    steps:
+      - name: Harden Runner
+        uses: step-security/harden-runner@2729a7c62761011636927c1fdd6ae297c79cf96c # v2.24.1
+        with:
+          egress-policy: block
+          allowed-endpoints: >
+            archive.ubuntu.com:443
+            azure.archive.ubuntu.com:80
+            github.com:443
+            ports.ubuntu.com:80
+            ports.ubuntu.com:443
+            security.ubuntu.com:443
+      - name: Checkout
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: Install packages
+        run: sudo apt-get install build-essential gcc clang meson
+      - name: Setup
+        run: meson setup builddir/
+      - name: Compile with (${{ env.CC }})
+        run: meson compile -C builddir/ -v
+      - name: Test
+        run: meson test -C builddir/ -v
+
   # Detect undefined behavior: UBSan is compatible with an
   # LD_PRELOAD malloc replacement because it doesn't interpose the
   # allocator, unlike ASan and valgrind
