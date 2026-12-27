@@ -52,20 +52,20 @@ Five commits removed the operations scaling with the number of live pages:
 ns/op medians from the CI benchmark job (clean `-O0` builds). Values marked \* are within the
 runner-to-runner noise band described below. A dash means the code path was unchanged.
 
-| Benchmark | Hash tables | + Free slab lists | + Multi level tree | + O(1) pool free | + O(1) pool alloc |
-| --- | ---: | ---: | ---: | ---: | ---: |
-| churn-64 | 49400 | 1180 | 887 | 790 | 782 \* |
-| churn-mixed | 38000 | 1980 | 1648 | 1944 \* | 2106 \* |
-| usable-size-64 | 54 | - | 27.4 | 29.9 \* | 30.5 \* |
-| free-scaling-256-pages | 3200 | - | 2571 | 3097 \* | 3086 \* |
-| free-scaling-1024-pages | 3600 | - | 2991 | 3109 \* | 3105 \* |
-| free-scaling-4096-pages | 4300 | - | 4037 | 3605 | 3638 \* |
-| malloc-free-fresh-16 | 31000 | - | 40473 \* | 32676 \* | 33684 \* |
-| malloc-free-large-64k | 45000 | - | 51993 \* | 42857 \* | 43719 \* |
+| Benchmark | Hash tables | + Free slab lists | + Multi level tree | + O(1) pool free | + O(1) pool alloc | + Slot scramble |
+| --- | ---: | ---: | ---: | ---: | ---: | ---: |
+| churn-64 | 49400 | 1180 | 887 | 790 | 782 \* | 1271 |
+| churn-mixed | 38000 | 1980 | 1648 | 1944 \* | 2106 \* | 2118 \* |
+| usable-size-64 | 54 | - | 27.4 | 29.9 \* | 30.5 \* | 34.0 \* |
+| free-scaling-256-pages | 3200 | - | 2571 | 3097 \* | 3086 \* | 2659 \* |
+| free-scaling-1024-pages | 3600 | - | 2991 | 3109 \* | 3105 \* | 2821 \* |
+| free-scaling-4096-pages | 4300 | - | 4037 | 3605 | 3638 \* | 3126 \* |
+| malloc-free-fresh-16 | 31000 | - | 40473 \* | 32676 \* | 33684 \* | 27748 |
+| malloc-free-large-64k | 45000 | - | 51993 \* | 42857 \* | 43719 \* | 43910 \* |
 
 Headline changes:
 
-- `malloc()` of a small slab is over 60x faster (churn-64, 49.4 µs to 0.79 µs): the old
+- `malloc()` of a small slab is about 39x faster (churn-64, 49.4 µs to 1.27 µs): the old
   allocation scanned pages for a single free slot, now the free slabs lists lead directly to
   a page with space.
 - `malloc_usable_size()` is about 2x faster (54 ns to about 27-30 ns).
@@ -87,6 +87,18 @@ Every delta of the page table entry allocation change is within the runner noise
 the benchmarks don't grow the internal pools enough to show the removal of the pool page
 scan. Its improvement is structural, page table entry allocation is bounded instead of
 scanning the pool pages, which matters when the pools hold many pages.
+
+### Slot scramble
+
+"Harden slab index scrambling" replaced the additive scramble of slab slot indexes with a
+keyed four round Feistel network, so that the intra-page allocation order can no longer be
+solved from observed allocations. This is a deliberate cost on the small allocation search
+path: churn-64 rose from 782 to 1396 ns/op, and settled at 1271 ns/op (+63%) after
+"Speed up slab index scrambling" precomputed the round keys once per search. All benchmarks
+whose code paths the scramble doesn't touch stayed within the noise band; churn-mixed stayed
+flat because its expected probe counts are lower. The cost is expected to be smaller in
+optimized builds, and it is accepted here as recorded: address space randomization,
+including within slab pages, is the primary goal of the library.
 
 ## Design trade
 
