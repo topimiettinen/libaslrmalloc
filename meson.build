@@ -18,7 +18,7 @@ config_h = configure_file(
   configuration: conf,
 )
 
-cflags = ['-fno-builtin']
+cflags = ['-fno-builtin', '-Wall', '-Wextra']
 
 if get_option('b_coverage') and meson.get_compiler('c').get_id() == 'gcc'
   # Neither GCC nor Clang defines __GCOV__ for gcov instrumentation:
