@@ -63,9 +63,30 @@ $ meson compile -C builddir/ -v
 
 ## Install
 
+### Debian
+
 ```bash
 $ dpkg-buildpackage --no-sign
 $ sudo dpkg -i ../libaslrmalloc1_1-1_amd64.deb
+```
+
+### Fedora
+
+```bash
+$ sudo dnf install rpm-build rpmdevtools
+$ rpmdev-setuptree
+$ spectool -g -C ~/rpmbuild/SOURCES fedora/libaslrmalloc.spec
+$ rpmbuild -bb fedora/libaslrmalloc.spec
+$ sudo dnf install ~/rpmbuild/RPMS/x86_64/libaslrmalloc-*.rpm
+```
+
+### Arch
+
+The repository includes a `PKGBUILD`, which builds and installs the current `master`:
+
+```bash
+$ cd arch
+$ makepkg -si
 ```
 
 ## Usage
@@ -171,15 +192,12 @@ Size    Count
 4096    2423
 ```
 ## Performance
-NB: Algorithms are still under development.
-Current implementation with hash tables and linked lists is O(N) for `free()` for large number of allocations.
-With tree structures it should be possible to get O(log N) performance without loss of ASLR.
+The costs of `malloc()`, `free()` and `malloc_usable_size()` don't grow with the number of live pages: `malloc()` finds a page with a free slab from per size class lists, `free()` and `malloc_usable_size()` find the page of a pointer with a few multi level page table lookups and freeing the page table entries is constant time. The benchmark methodology and measurements are documented in [PERFORMANCE.md](PERFORMANCE.md).
 
 - Performance is enough to run entire system with `/etc/ld.so.preload` forcing `libaslrmalloc` everywhere, with some patience.
 - System services seem to run completely fine. They aren't usually performance critical and they may use memory allocations very sparingly. 
 - For desktop apps, in some cases there's only a small noticeable (less than few seconds) delay on startup, but after that the programs run normally.
 - With some programs there are also small pauses or slowness during execution.
-- In the other extreme, start up of FreeOrion is unacceptably slow (like 15 minutes).
 - Thunderbird doesn't start.
 - Firefox uses an internal allocation library and can't benefit from the library.
 - Chromium crashes.

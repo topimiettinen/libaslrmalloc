@@ -1,17 +1,18 @@
-%global commit acea54c65f1639421898487213a9f128160fc0d2
-%global commitdate 20211001
+%global commit d35d7fb8d31475f6c68f7ea7c3dfa60066eacb8d
+%global commitdate 20261227
 %global shortcommit %(c=%{commit}; echo ${c:0:7})
 
 Name:           libaslrmalloc
-Version:        0
-Release:        1.%{commitdate}git%{shortcommit}%{?dist}
+Version:        1.0.0~alpha
+Release:        0.1.%{commitdate}git%{shortcommit}%{?dist}
 Summary:        Malloc replacement library for maximum ASLR
 
-License:        LGPLv2+ or BSD
+License:        LGPL-2.1-or-later OR BSD-3-Clause
 URL:            https://github.com/topimiettinen/libaslrmalloc
 Source0:        %{url}/archive/%{commit}.tar.gz
 
 BuildRequires:  meson >= 0.52.1
+BuildRequires:  gcc
 
 
 %description
@@ -32,7 +33,6 @@ randomization (ASLR).
 
 %install
 %meson_install
-strip %{buildroot}%{_libdir}/libaslrmalloc.so.1
 
 
 %check
@@ -40,12 +40,22 @@ strip %{buildroot}%{_libdir}/libaslrmalloc.so.1
 
 
 %files
-%doc README.md DESIGN.md
+%doc README.md DESIGN.md PERFORMANCE.md
+%license LICENSES/BSD-3-Clause.txt
+%license LICENSES/LGPL-2.1-or-later.txt
+%{_bindir}/libaslrmallocrun
 %{_libdir}/libaslrmalloc.so
-%{_libdir}/libaslrmalloc.so.1
+%{_libdir}/libaslrmalloc.so.1*
 
 
 %changelog
+* Sun Dec 27 2026 Topi Miettinen <toiwoton@gmail.com> - 1.0.0~alpha-0.1.20261227gitd35d7fb
+- Update to current master: multi level page tables and constant time
+  page table entry freeing
+- Package libaslrmallocrun, the versioned library file and PERFORMANCE.md
+- Use SPDX license expression and %%license, and drop the manual strip
+  so debuginfo packages are generated
+
 * Fri Oct 01 2021 rusty-snake - 0-1.20211001gitacea54c
 - Adopt meson as build system
 
