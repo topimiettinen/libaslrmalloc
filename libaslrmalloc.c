@@ -381,11 +381,6 @@ static void bitmap_clear(unsigned long *bitmap, unsigned int bit) {
 	bitmap[bit >> ULONG_BITS] &= ~(1UL << (bit & ~ULONG_MASK));
 }
 
-// TODO Use cryptographically secure, but perfect (no collisions) hash
-// or randomization function
-// https://en.wikipedia.org/wiki/Cryptographically-secure_pseudorandom_number_generator
-// https://en.wikipedia.org/wiki/Perfect_hash_function
-// https://en.wikipedia.org/wiki/Randomization_function
 /*
   Scramble bitmap index. Given an index, maximum index number and
   state, the function computes a pseudorandomized index. The goal is
@@ -395,13 +390,66 @@ static void bitmap_clear(unsigned long *bitmap, unsigned int bit) {
   page). This is also helped by having a separate state for each slab
   page. Of course the number of entries in a page is always very
   small.
+
+  The scramble is a keyed permutation of the index range: a four
+  round Feistel network over the smallest power of two domain which
+  holds all indexes, with the round keys derived from the secret. The
+  network alternates between unequal halves, so domains with an odd
+  number of bits need no padding. Unlike the previously used additive
+  scramble, the permutation can't be solved from a few observed index
+  pairs.
 */
+/*
+  Feistel round function: keyed mixing of x. The top out_bits bits
+  are returned. The function doesn't need to be invertible.
+*/
+static unsigned int feistel_f(unsigned int x, unsigned long key,
+			      unsigned int out_bits) {
+	unsigned int f = x + (unsigned int)(key >> 32);
+
+	f ^= f >> 15;
+	f *= 0x2C1B3C6FU;
+	f ^= f >> 13;
+	return f >> (32 - out_bits);
+}
+
 static unsigned int scramble_index(unsigned int index, unsigned int max,
 				   unsigned long access_randomizer_state) {
 	assert(max > 0);
-	unsigned int ret = (index + access_randomizer_state) % max;
-	DPRINTF_BM("scrambled %u -> %u (max %u state %lx)\n", index, ret, max,
-		   access_randomizer_state);
+	assert(index < max);
+
+	// Number of bits in the smallest power of two domain which
+	// holds all indexes
+	unsigned int bits = 2;
+	while ((1u << bits) < max)
+		bits++;
+	unsigned int lbits = bits / 2;
+	unsigned int rbits = bits - lbits;
+	unsigned int rmask = (1u << rbits) - 1;
+	unsigned int ret;
+
+	do {
+		unsigned long key = access_randomizer_state;
+		unsigned int left = index >> rbits;
+		unsigned int right = index & rmask;
+
+		for (unsigned int round = 0; round < 4; round++) {
+			key = key * 0x9E3779B97F4A7C15UL +
+				0xBF58476D1CE4E5B9UL;
+			left ^= feistel_f(right, key, lbits);
+			key = key * 0x9E3779B97F4A7C15UL +
+				0xBF58476D1CE4E5B9UL;
+			right ^= feistel_f(left, key, rbits);
+		}
+		ret = (left << rbits) | right;
+
+		DPRINTF_BM("scrambled %u -> %u (max %u state %lx)\n", index,
+			   ret, max, access_randomizer_state);
+
+		// Cycle walking: retry indexes out of range
+		index = ret;
+	} while (ret >= max);
+
 	return ret;
 }
 
@@ -2363,6 +2411,31 @@ static void middle_table_test(void) {
 	for (unsigned int i = 0; i < count; i++)
 		pagetable_free(&state->pagetables, entries[i]);
 }
+
+/*
+  Verify that scramble_index() produces a permutation: every slot of
+  the search order must be visited exactly once, or free slots could
+  be missed.
+*/
+static void scramble_test(void) {
+	// Slot counts from two slots per page up to a full page of
+	// smallest slots
+	for (unsigned int bits = 1; bits <= 8; bits++) {
+		unsigned int max = 1u << bits;
+		bool seen[256];
+		unsigned long state;
+
+		get_random(&state, sizeof(state));
+		memset(seen, 0, sizeof(seen));
+		for (unsigned int i = 0; i < max; i++) {
+			unsigned int scrambled =
+				scramble_index(i, max, state);
+			assert(scrambled < max);
+			assert(!seen[scrambled]);
+			seen[scrambled] = true;
+		}
+	}
+}
 #endif // !LIBC
 
 int main(void) {
@@ -2373,6 +2446,8 @@ int main(void) {
 	*/
 	if (!malloc_passthrough)
 		middle_table_test();
+
+	scramble_test();
 #endif
 	for (int i = 0; i < ROUNDS1; i++) {
 		void *ptrv[ROUNDS2];

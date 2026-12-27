@@ -27,6 +27,9 @@
 - `snprintf()` truncation checks for profile paths were off by one and
   the return value of `snprintf()` for the `$HOME` based profile path
   was ignored.
+- The slab slot index scramble could be solved from a single observed
+  allocation, contradicting the documented goal: replaced with a keyed
+  permutation.
 
 ### Other changes
 
