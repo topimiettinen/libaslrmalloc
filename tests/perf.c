@@ -9,8 +9,9 @@
 
   The numbers are informational only, because shared CI runners are
   noisy: the run only fails if an assertion fails. The free-scaling
-  benchmarks document the known O(live pages) behavior of the 9 bit
-  folded hash chains used by free() and malloc_usable_size().
+  benchmarks check that the costs of free() and malloc_usable_size()
+  don't grow with the number of live pages: a reintroduced linear
+  scan, for example a hash chain, would show up as growth.
 
   Co-Developed: Vibe + GLM (Mistral AI)
 */
@@ -157,7 +158,7 @@ static void churn_teardown(void) {
 
 /*
   Look up the sizes of the live working set entries, measuring
-  the hash chain walk of malloc_usable_size().
+  the page table lookups of malloc_usable_size().
 */
 static void bench_usable_size(unsigned long iterations) {
 	for (unsigned long i = 0; i < iterations; i++) {
@@ -183,9 +184,9 @@ static void scaling_fill(unsigned long pages) {
 
 /*
   Drain the pages filled by scaling_fill() and report the time
-  per free(). free() walks the hash chain of the size class of
-  the page, whose expected length grows linearly with the number
-  of live pages.
+  per free(). free() looks up the page in the multi level page
+  table: the cost must not grow with the number of live pages, or
+  a regression has been reintroduced.
 */
 static void bench_scaling(unsigned long pages) {
 	unsigned long ops = pages * SCALING_SLOTS;
@@ -255,8 +256,8 @@ int main(void) {
 		  bench_malloc_free_large);
 
 	/*
-	  free() hash chain scaling: the expected chain length
-	  grows linearly with the number of live pages.
+	  free() scaling: the cost of free() must not grow with
+	  the number of live pages.
 	*/
 	bench_scaling(256);
 	bench_scaling(1024);
