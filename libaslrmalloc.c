@@ -846,6 +846,9 @@ static struct small_pagelist *pagetable_new(struct small_pagelist **pagetable,
 		get_random(&new->access_randomizer_state,
 			   sizeof(new->access_randomizer_state));
 		new->next = *pagetable;
+		new->prev = NULL;
+		if (new->next)
+			new->next->prev = new;
 		DPRINTF("new pagetable %p page %p rnd %lx\n", new, new->page,
 			new->access_randomizer_state);
 		// New page is inserted at head of list, retry.
@@ -864,68 +867,90 @@ oom:
 */
 static void pagetable_free(struct small_pagelist **pagetable,
 			   struct small_pagelist *entry) {
-	for (struct small_pagelist *p = *pagetable, *prev = p; p;
-	     prev = p, p = p->next) {
-		DPRINTF(".page=%p bm=%lx\n", p->page, p->bitmap[0]);
-		if (((unsigned long)p->page & PAGE_MASK) ==
-		    ((unsigned long)entry & PAGE_MASK)) {
-			// Calculate the number of the entry for its address
-			// using the size class
-			unsigned int bit = ((unsigned long)entry & ~PAGE_MASK) >>
-				(p->index + MIN_ALLOC_BITS);
-			DPRINTF("found match %p == %p, clearing bit %u "
-				"(index %d)\n",
-				entry, p->page, bit, p->index);
-			bitmap_clear(p->bitmap, bit);
+	struct small_pagelist *p, *prev;
 
-			/*
-			  Check for emptiness. For the first pool,
-			  exclude the last bit, which is used for
-			  managing the page itself; the entries of
-			  other pools are managed elsewhere.
-			*/
-			size_t check_entries;
-			if (pagetable == &state->pagetables)
-				check_entries = last_index(
-					sizeof(struct small_pagelist));
-			else
-				check_entries = bitmap_bits(
-					1 << (p->index + MIN_ALLOC_BITS));
+	if (pagetable == &state->pagetables) {
+		/*
+		  The pages of the first pool are managed by the
+		  entry in their last slot, so the managing entry
+		  can be found in constant time from the address of
+		  the freed entry, without scanning the pool pages.
+		*/
+		p = ptr_to_offset_in_page(
+			(void *)((unsigned long)entry & PAGE_MASK),
+			get_index(sizeof(struct small_pagelist)),
+			last_index(sizeof(struct small_pagelist)));
+		prev = p->prev;
+	} else {
+		/*
+		  The pages of the other pool are managed by entries
+		  from the first pool, which must be searched, but
+		  there are only a few of them.
+		*/
+		for (p = *pagetable, prev = NULL; p;
+		     prev = p, p = p->next) {
+			DPRINTF(".page=%p bm=%lx\n", p->page, p->bitmap[0]);
+			if (((unsigned long)p->page & PAGE_MASK) ==
+			    ((unsigned long)entry & PAGE_MASK))
+				break;
+		}
 
-			if (bitmap_is_empty(p->bitmap, check_entries)) {
-				unsigned long guard_size = get_guard_size(
-					PAGE_SIZE);
-				DPRINTF("unmap pagetable %p (guards %lu)\n",
-					p->page, guard_size);
-				/*
-				  Because the page may contain the entry
-				  for managing itself, grab next entry
-				  pointer before the page is unmapped.
-				*/
-				struct small_pagelist *next = p->next;
-				int r = munmap((void *)((unsigned long)p->page -
-							guard_size),
-					       PAGE_SIZE + 2 * guard_size);
-				if (r < 0) {
-					perror("munmap");
-					abort();
-				}
-				if (prev == p)
-					*pagetable = next;
-				else
-					prev->next = next;
-				/*
-				  The managing entries of other pools come
-				  from the first pool.
-				*/
-				if (pagetable != &state->pagetables)
-					pagetable_free(&state->pagetables, p);
-			}
-			return;
+		if (!p) {
+			fprintf(stderr, "pagetable_free: %p not found!\n",
+				entry);
+			abort();
 		}
 	}
-	fprintf(stderr, "pagetable_free: %p not found!\n", entry);
-	abort();
+
+	// Calculate the number of the entry for its address
+	// using the size class
+	unsigned int bit = ((unsigned long)entry & ~PAGE_MASK) >>
+			(p->index + MIN_ALLOC_BITS);
+	DPRINTF("found match %p == %p, clearing bit %u (index %d)\n",
+		entry, p->page, bit, p->index);
+	bitmap_clear(p->bitmap, bit);
+
+	/*
+	  Check for emptiness. For the first pool, exclude the
+	  last bit, which is used for managing the page itself;
+	  the entries of other pools are managed elsewhere.
+	*/
+	size_t check_entries;
+	if (pagetable == &state->pagetables)
+		check_entries = last_index(sizeof(struct small_pagelist));
+	else
+		check_entries = bitmap_bits(1 << (p->index + MIN_ALLOC_BITS));
+
+	if (bitmap_is_empty(p->bitmap, check_entries)) {
+		unsigned long guard_size = get_guard_size(PAGE_SIZE);
+		DPRINTF("unmap pagetable %p (guards %lu)\n", p->page,
+			guard_size);
+		/*
+		  Because the page may contain the entry for
+		  managing itself, grab next entry pointer before
+		  the page is unmapped.
+		*/
+		struct small_pagelist *next = p->next;
+		int r = munmap((void *)((unsigned long)p->page -
+					guard_size),
+			       PAGE_SIZE + 2 * guard_size);
+		if (r < 0) {
+			perror("munmap");
+			abort();
+		}
+		if (prev)
+			prev->next = next;
+		else
+			*pagetable = next;
+		if (next)
+			next->prev = prev;
+		/*
+		  The managing entries of other pools come
+		  from the first pool.
+		*/
+		if (pagetable != &state->pagetables)
+			pagetable_free(&state->pagetables, p);
+	}
 }
 
 /*
@@ -2245,8 +2270,10 @@ static void middle_table_test(void) {
 				malloc_user_va_space_bits));
 	}
 
-	// The multi level page table must be empty
+	// The multi level page table and the middle page table pool
+	// must be empty: the pool page must have been unmapped
 	assert(!state->all_pages);
+	assert(!state->middle_pagetables);
 
 	for (unsigned int i = 0; i < count; i++)
 		pagetable_free(&state->pagetables, entries[i]);

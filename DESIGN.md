@@ -46,6 +46,10 @@ Large allocations starting from 2049 bytes are allocated and freed at page granu
 The page tables are allocated from a dedicated slab pool.
 This means that the page tables will not be adjacent to memory given to the callers of the library.
 As an exception, the main state occupies several smaller slabs, since it will never be freed.
+The pages of the first pool are managed by the page table entry in their last slot, so
+`pagetable_free()` finds the managing entry of a freed slot in constant time. The pages of the
+other pool are managed by entries from the first pool, and the pages of both pools are kept in
+doubly linked lists, so that an emptied page can also be removed without scanning.
 
 The live pages are indexed with a multi level page table, a path compressed radix tree similar
 to CPU page tables, keyed by the page address. A slot holds a pointer to a small or large page
@@ -162,4 +166,4 @@ That should only affect kernel's internal VMA structures, not CPU page tables.
 
 On Intel CPUs, `pkey_mprotect()` could be used to protect internal structures with [pkeys](https://man7.org/linux/man-pages/man7/pkeys.7.html) (weakly).
 
-The internal page table slab pools could also use a multi level page table to speed up `pagetable_free()`.
+The search of a free page table slot in `pagetable_new()` scans the pages of the internal slab pools, and could use a list of pages with free slots, like the free slabs lists of small pages.
