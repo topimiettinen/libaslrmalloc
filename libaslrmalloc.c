@@ -91,20 +91,18 @@
 // Worst case: one bit for each smallest item (MIN_ALLOC_SIZE) per page
 #define BITMAP_ULONGS (PAGE_SIZE / MIN_ALLOC_SIZE / ULONG_SIZE)
 
-// TODO use hash tables or modern tree structures to speed up free()
-// without weakening ASLR?
-
 /*
   small_pagelist is used for allocating small (16 ... 2048) byte
   slabs and also page tables for internal use. Fields prev,
-  hash_next, free_next and free_prev are not used for page
-  tables.
+  free_next and free_prev are not used for page tables. Index is
+  the size class of the slabs of the page, or of the page table
+  entries of an internal page table slab page.
 */
 struct small_pagelist {
 	struct small_pagelist *next, *prev;
-	struct small_pagelist *hash_next;
 	struct small_pagelist *free_next, *free_prev;
 	void *page;
+	unsigned int index;
 	unsigned long bitmap[BITMAP_ULONGS];
 	unsigned long access_randomizer_state;
 	// Secret for canaries and junk patterns, never in the page itself
@@ -115,10 +113,33 @@ struct small_pagelist {
   large_pagelist is used for allocating multiples of page size blocks.
 */
 struct large_pagelist {
-	struct large_pagelist *next, *prev;
-	struct large_pagelist *hash_next;
 	void *page;
 	size_t size;
+};
+
+/*
+  The live pages are indexed with multi level page tables, path
+  compressed radix trees similar to CPU page tables. Each slot
+  holds a pointer to a small or large page table entry or to a
+  middle page table, with the type identified by the lowest bits
+  of the pointer. A middle table is expanded only when two pages
+  collide in the same slot, and a middle table with only one
+  entry left is replaced by the entry, so leaf entries can be at
+  any level and the number of middle tables stays small. The
+  tables are protected by the malloc lock.
+
+  The entries are at least 16 byte aligned, which leaves the
+  lowest 2 bits free for the type tag.
+*/
+#define MIDDLE_PAGE_BITS 6
+#define MIDDLE_PAGE_SIZE (1UL << MIDDLE_PAGE_BITS)
+#define MIDDLE_PAGE_TYPE_MASK ~3UL
+#define MIDDLE_PAGE_TYPE_MIDDLE 0
+#define MIDDLE_PAGE_TYPE_SMALL 1
+#define MIDDLE_PAGE_TYPE_LARGE 2
+
+struct middle_page_table {
+	void *table[MIDDLE_PAGE_SIZE];
 };
 
 /*
@@ -127,12 +148,13 @@ struct large_pagelist {
 struct malloc_state {
 	// b16, b32, b64, b128, b256, b512, b1024, b2048;
 	struct small_pagelist *pagetables;
+	// Page table entries of the middle tables
+	struct small_pagelist *middle_pagetables;
+	// All live pages, indexed by page address
+	void *all_pages;
 	struct small_pagelist *small_pages[MAX_SIZE_CLASSES];
 	// Pages with at least one free slab, one list per size class
 	struct small_pagelist *small_free_pages[MAX_SIZE_CLASSES];
-	struct large_pagelist *large_pages;
-	struct small_pagelist **small_hash_tables[MAX_SIZE_CLASSES];
-	struct large_pagelist **large_hash_table;
 	unsigned long small_count[MAX_SIZE_CLASSES];
 	unsigned long large_count;
 };
@@ -664,6 +686,65 @@ static void sweep_page(struct small_pagelist *p, unsigned int index) {
 }
 
 /*
+  Dump one multi level page table entry.
+*/
+static void middle_table_dump(void *midptr, const char *label,
+			      int search_bits, unsigned long addr) {
+	if (!midptr)
+		return;
+
+	assert(search_bits >= MIN_ALLOC_BITS);
+
+	switch ((unsigned long)midptr & ~MIDDLE_PAGE_TYPE_MASK) {
+	case MIDDLE_PAGE_TYPE_MIDDLE: {
+		const struct middle_page_table *mid =
+			(const void *)((unsigned long)midptr &
+				      MIDDLE_PAGE_TYPE_MASK);
+		unsigned int count = 0;
+
+		for (unsigned int i = 0; i < MIDDLE_PAGE_SIZE; i++)
+			if (mid->table[i]) {
+				count++;
+				unsigned long lower_addr =
+					addr | (unsigned long)i <<
+					(search_bits - MIDDLE_PAGE_BITS);
+				DPRINTF("%s: middle page %p [%u] (0x%lx): %p\n",
+					label, &mid->table[i], i, lower_addr,
+					mid->table[i]);
+				middle_table_dump(mid->table[i], label,
+						  search_bits -
+						  MIDDLE_PAGE_BITS,
+						  lower_addr);
+			}
+		assert(count != 0);
+		break;
+	}
+	case MIDDLE_PAGE_TYPE_SMALL: {
+		const struct small_pagelist *p =
+			(const void *)((unsigned long)midptr &
+				      MIDDLE_PAGE_TYPE_MASK);
+
+		DPRINTF("%s: small page (%p) .page=%p .index=%u .rnd=%lx bm=",
+			label, p, p->page, p->index,
+			p->access_randomizer_state);
+		for (unsigned int i = 0; i < BITMAP_ULONGS; i++)
+			DPRINTF_NOPREFIX("%lx ", p->bitmap[i]);
+		DPRINTF_NOPREFIX("\n");
+		break;
+	}
+	case MIDDLE_PAGE_TYPE_LARGE: {
+		const struct large_pagelist *p =
+			(const void *)((unsigned long)midptr &
+				      MIDDLE_PAGE_TYPE_MASK);
+
+		DPRINTF("%s: large page (%p) .page=%p .size=%lx\n",
+			label, p, p->page, p->size);
+		break;
+	}
+	}
+}
+
+/*
   Dump all pagetables for debugging.
 */
 static void pagetables_dump(const char *label) {
@@ -675,6 +756,16 @@ static void pagetables_dump(const char *label) {
 	for (p = state->pagetables, count = 0; p; p = p->next, count++) {
 		DPRINTF("%s: pagetables (%p) [%u] .page=%p rnd=%lx bm=", label,
 			p, count, p->page, p->access_randomizer_state);
+		for (int i = 0; i < BITMAP_ULONGS; i++)
+			DPRINTF_NOPREFIX("%lx ", p->bitmap[i]);
+		DPRINTF_NOPREFIX("\n");
+	}
+
+	for (p = state->middle_pagetables, count = 0; p;
+	     p = p->next, count++) {
+		DPRINTF("%s: middle_pagetables (%p) [%u] .page=%p rnd=%lx bm=",
+			label, p, count, p->page,
+			p->access_randomizer_state);
 		for (int i = 0; i < BITMAP_ULONGS; i++)
 			DPRINTF_NOPREFIX("%lx ", p->bitmap[i]);
 		DPRINTF_NOPREFIX("\n");
@@ -693,68 +784,27 @@ static void pagetables_dump(const char *label) {
 		}
 	}
 
-	count = 0;
-	for (struct large_pagelist *p = state->large_pages; p;
-	     p = p->next, count++)
-		DPRINTF("%s: large_pages (%p) [%u] .page=%p .size=%lx\n", label,
-			p, count, p->page, p->size);
-
-	for (unsigned int i = 0; i < MAX_SIZE_CLASSES; i++)
-		for (unsigned int j = 0; j < PAGE_SIZE / sizeof(void *); j++) {
-			if (state->small_hash_tables[i][j]) {
-				count = 0;
-				for (p = state->small_hash_tables[i][j]; p; p = p->next, count++) {
-					DPRINTF("%s: small_hash_tables[%u][%u] (%p) [%u] .page=%p "
-						".rnd=%lx bm=",
-						label, i, j, p, count, p->page,
-						p->access_randomizer_state);
-					for (int k = 0; k < BITMAP_ULONGS; k++)
-						DPRINTF_NOPREFIX("%lx ", p->bitmap[k]);
-					DPRINTF_NOPREFIX("\n");
-				}
-			}
-		}
-
-	for (unsigned int i = 0; i < PAGE_SIZE / sizeof(void *); i++) {
-		if (state->large_hash_table[i]) {
-			count = 0;
-			for (struct large_pagelist *p = state->large_hash_table[i]; p;
-			     p = p->hash_next, count++) {
-				DPRINTF("%s: large_hash_table[%u] (%p) [%u] .page=%p .size=%lx\n", label,
-					i, p, count, p->page, p->size);
-			}
-		}
-	}
-}
-
-/*
-  Calculate a hash value from address for indexing
-  512 (sizeof(void *) / PAGE_SIZE) pointers in a page.
-*/
-static unsigned int malloc_hash(void *ptr) {
-	unsigned int r = 0;
-	unsigned long addr = (unsigned long)ptr >> PAGE_BITS;
-	// Folding hash of 9 bits
-	do {
-		r ^= addr & 0x1ff;
-		addr >>= 9;
-	} while (addr);
-	DPRINTF("hash(%p) => %u\n", ptr, r);
-	return r;
+	DPRINTF("%s: all_pages\n", label);
+	middle_table_dump(state->all_pages, label,
+			  malloc_user_va_space_bits, 0);
 }
 /*
   Allocate a page table entry for internal use from dedicated page
-  table slabs.
+  table slab pools, with slots of the given size. The pages of the
+  first pool are managed by an entry stored in the page itself,
+  the pages of the other pool (the middle tables) by an entry from
+  the first pool.
 */
-static struct small_pagelist *pagetable_new(void) {
+static struct small_pagelist *pagetable_new(struct small_pagelist **pagetable,
+					    size_t size) {
 	struct small_pagelist *ret;
 
-	unsigned int index = get_index(sizeof(*ret));
+	unsigned int index = get_index(size);
 	for (;;) {
-		for (struct small_pagelist *p = state->pagetables; p;
+		for (struct small_pagelist *p = *pagetable; p;
 		     p = p->next) {
 			int offset = bitmap_find_clear(
-				p->bitmap, bitmap_bits(sizeof(*ret)),
+				p->bitmap, bitmap_bits(size),
 				p->access_randomizer_state);
 
 			if (offset >= 0) {
@@ -775,18 +825,31 @@ static struct small_pagelist *pagetable_new(void) {
 		  managing the page itself in the bitmap.
 		*/
 		// TODO offset could be randomized instead of last index
-		int offset = last_index(sizeof(*ret));
-		struct small_pagelist *new = ptr_to_offset_in_page(page, index,
-								   offset);
+		unsigned int offset = last_index(size);
+		struct small_pagelist *new;
+
+		if (pagetable == &state->pagetables) {
+			new = ptr_to_offset_in_page(page, index, offset);
+			bitmap_set(new->bitmap, offset);
+		} else {
+			new = pagetable_new(&state->pagetables,
+					    sizeof(struct small_pagelist));
+			if (!new) {
+				munmap(page, PAGE_SIZE);
+				goto oom;
+			}
+			// The entry may be a recycled one
+			memset(new->bitmap, 0, sizeof(new->bitmap));
+		}
 		new->page = page;
-		bitmap_set(new->bitmap, offset);
+		new->index = index;
 		get_random(&new->access_randomizer_state,
 			   sizeof(new->access_randomizer_state));
-		new->next = state->pagetables;
+		new->next = *pagetable;
 		DPRINTF("new pagetable %p page %p rnd %lx\n", new, new->page,
 			new->access_randomizer_state);
 		// New page is inserted at head of list, retry.
-		state->pagetables = new;
+		*pagetable = new;
 	}
 
 found:
@@ -797,11 +860,11 @@ oom:
 }
 
 /*
-  Free a page table entry.
+  Free a page table entry from its pool.
 */
-static void pagetable_free(struct small_pagelist *entry) {
-	int size_index = get_index(sizeof(struct small_pagelist));
-	for (struct small_pagelist *p = state->pagetables, *prev = p; p;
+static void pagetable_free(struct small_pagelist **pagetable,
+			   struct small_pagelist *entry) {
+	for (struct small_pagelist *p = *pagetable, *prev = p; p;
 	     prev = p, p = p->next) {
 		DPRINTF(".page=%p bm=%lx\n", p->page, p->bitmap[0]);
 		if (((unsigned long)p->page & PAGE_MASK) ==
@@ -809,25 +872,33 @@ static void pagetable_free(struct small_pagelist *entry) {
 			// Calculate the number of the entry for its address
 			// using the size class
 			unsigned int bit = ((unsigned long)entry & ~PAGE_MASK) >>
-				(size_index + MIN_ALLOC_BITS);
+				(p->index + MIN_ALLOC_BITS);
 			DPRINTF("found match %p == %p, clearing bit %u "
 				"(index %d)\n",
-				entry, p->page, bit, size_index);
+				entry, p->page, bit, p->index);
 			bitmap_clear(p->bitmap, bit);
 
 			/*
-			  Check for emptiness excluding the last bit
-			  (entry used for managing the page itself)
+			  Check for emptiness. For the first pool,
+			  exclude the last bit, which is used for
+			  managing the page itself; the entries of
+			  other pools are managed elsewhere.
 			*/
-			if (bitmap_is_empty(
-				    p->bitmap,
-				    last_index(sizeof(struct small_pagelist)))) {
+			size_t check_entries;
+			if (pagetable == &state->pagetables)
+				check_entries = last_index(
+					sizeof(struct small_pagelist));
+			else
+				check_entries = bitmap_bits(
+					1 << (p->index + MIN_ALLOC_BITS));
+
+			if (bitmap_is_empty(p->bitmap, check_entries)) {
 				unsigned long guard_size = get_guard_size(
 					PAGE_SIZE);
 				DPRINTF("unmap pagetable %p (guards %lu)\n",
 					p->page, guard_size);
 				/*
-				  Because the page contains the entry
+				  Because the page may contain the entry
 				  for managing itself, grab next entry
 				  pointer before the page is unmapped.
 				*/
@@ -840,9 +911,15 @@ static void pagetable_free(struct small_pagelist *entry) {
 					abort();
 				}
 				if (prev == p)
-					state->pagetables = next;
+					*pagetable = next;
 				else
 					prev->next = next;
+				/*
+				  The managing entries of other pools come
+				  from the first pool.
+				*/
+				if (pagetable != &state->pagetables)
+					pagetable_free(&state->pagetables, p);
 			}
 			return;
 		}
@@ -875,6 +952,164 @@ static void small_free_pages_remove(unsigned int index,
 		state->small_free_pages[index] = p->free_next;
 	if (p->free_next)
 		p->free_next->free_prev = p->free_prev;
+}
+
+/*
+  Insert a page table entry into a multi level page table, keyed
+  by the page address.
+*/
+static void middle_table_insert(void **midptr, void *entry, void *page,
+				int search_bits, int type) {
+	assert(midptr);
+	assert(search_bits >= MIDDLE_PAGE_BITS);
+
+	if (!*midptr) {
+		*midptr = (void *)((unsigned long)entry | type);
+		DPRINTF("inserted entry %p type %d at %p\n", entry, type,
+			midptr);
+		return;
+	}
+
+	int old_type = (unsigned long)*midptr & ~MIDDLE_PAGE_TYPE_MASK;
+	if (old_type == MIDDLE_PAGE_TYPE_MIDDLE) {
+		struct middle_page_table *mid =
+			(void *)((unsigned long)*midptr &
+				 MIDDLE_PAGE_TYPE_MASK);
+		unsigned int i = ((unsigned long)page >>
+				  (search_bits - MIDDLE_PAGE_BITS)) &
+				 (MIDDLE_PAGE_SIZE - 1);
+
+		middle_table_insert(&mid->table[i], entry, page,
+				    search_bits - MIDDLE_PAGE_BITS, type);
+		return;
+	}
+
+	/*
+	  Two pages collide in this slot: expand the leaf into a new
+	  middle page table and insert both entries again.
+	*/
+	void *old = (void *)((unsigned long)*midptr & MIDDLE_PAGE_TYPE_MASK);
+	void *old_page = old_type == MIDDLE_PAGE_TYPE_SMALL
+		? ((struct small_pagelist *)old)->page
+		: ((struct large_pagelist *)old)->page;
+	struct middle_page_table *new =
+		(struct middle_page_table *)pagetable_new(
+			&state->middle_pagetables,
+			sizeof(struct middle_page_table));
+
+	if (!new) {
+		fprintf(stderr, "libaslrmalloc: cannot allocate a middle "
+			"page table\n");
+		abort();
+	}
+	memset(new, 0, sizeof(*new));
+	*midptr = (void *)((unsigned long)new | MIDDLE_PAGE_TYPE_MIDDLE);
+	DPRINTF("expanded slot %p to middle page table %p\n", midptr, new);
+	middle_table_insert(midptr, old, old_page, search_bits, old_type);
+	middle_table_insert(midptr, entry, page, search_bits, type);
+}
+
+/*
+  Delete the page table entry of a page from a multi level page
+  table, keyed by the page address. Must only be called after
+  the entry has been found with middle_table_find().
+*/
+static void middle_table_delete(void **midptr, unsigned long page_address,
+				int search_bits) {
+	assert(midptr);
+	assert(search_bits >= MIDDLE_PAGE_BITS);
+
+	if (!*midptr)
+		return;
+
+	int type = (unsigned long)*midptr & ~MIDDLE_PAGE_TYPE_MASK;
+	if (type != MIDDLE_PAGE_TYPE_MIDDLE) {
+		*midptr = NULL;
+		return;
+	}
+
+	struct middle_page_table *mid =
+		(void *)((unsigned long)*midptr & MIDDLE_PAGE_TYPE_MASK);
+	unsigned int i = (page_address >> (search_bits - MIDDLE_PAGE_BITS)) &
+			 (MIDDLE_PAGE_SIZE - 1);
+
+	middle_table_delete(&mid->table[i], page_address,
+			    search_bits - MIDDLE_PAGE_BITS);
+
+	/*
+	  A middle page table with only one leaf entry left is
+	  replaced by the entry, and an empty middle page table is
+	  freed and the slot cleared.
+	*/
+	unsigned int count = 0;
+	void *found = NULL;
+
+	for (i = 0; i < MIDDLE_PAGE_SIZE; i++)
+		if (mid->table[i]) {
+			count++;
+			found = mid->table[i];
+		}
+
+	if (count > 1)
+		return;
+
+	/*
+	  A middle page table with only one leaf entry left is
+	  replaced by the entry, and an empty middle page table is
+	  freed and the slot cleared. A remaining middle page table
+	  must be kept: its slots are indexed with the shift of
+	  this level, but the parent slot would be traversed with
+	  the shift of the parent level.
+	*/
+	if (count == 1 &&
+	    ((unsigned long)found & ~MIDDLE_PAGE_TYPE_MASK) ==
+		    MIDDLE_PAGE_TYPE_MIDDLE)
+		return;
+
+	DPRINTF("replacing middle page table %p with %p\n", mid, found);
+	pagetable_free(&state->middle_pagetables,
+		       (struct small_pagelist *)mid);
+	*midptr = found;
+}
+
+/*
+  Find the page table entry of a page in a multi level page
+  table, keyed by the page address. Returns the slot holding the
+  tagged entry, or NULL if the page is not in the table.
+*/
+static void **middle_table_find(void **midptr, unsigned long page_address,
+				int search_bits) {
+	assert(midptr);
+	assert(search_bits >= MIDDLE_PAGE_BITS);
+
+	if (!*midptr)
+		return NULL;
+
+	int type = (unsigned long)*midptr & ~MIDDLE_PAGE_TYPE_MASK;
+	if (type != MIDDLE_PAGE_TYPE_MIDDLE) {
+		void *entry = (void *)((unsigned long)*midptr &
+				       MIDDLE_PAGE_TYPE_MASK);
+		void *entry_page = type == MIDDLE_PAGE_TYPE_SMALL
+			? ((struct small_pagelist *)entry)->page
+			: ((struct large_pagelist *)entry)->page;
+
+		/*
+		  A compressed leaf can be reached also with the
+		  address of another page which shares the high bits:
+		  verify the page.
+		*/
+		if ((unsigned long)entry_page != page_address)
+			return NULL;
+		return midptr;
+	}
+
+	struct middle_page_table *mid =
+		(void *)((unsigned long)*midptr & MIDDLE_PAGE_TYPE_MASK);
+	unsigned int i = (page_address >> (search_bits - MIDDLE_PAGE_BITS)) &
+			 (MIDDLE_PAGE_SIZE - 1);
+
+	return middle_table_find(&mid->table[i], page_address,
+				 search_bits - MIDDLE_PAGE_BITS);
 }
 
 static void is_yes(const char *str, bool *ret) {
@@ -1231,16 +1466,7 @@ static __attribute__((constructor)) void init(void) {
 		   sizeof(state->pagetables->access_randomizer_state));
 	// Copy temporary bitmap
 	state->pagetables->bitmap[0] = temp_bitmap;
-
-	// Allocate hash tables
-	for (unsigned int i = 0; i < MAX_SIZE_CLASSES; i++) {
-		state->small_hash_tables[i] = mmap_random(PAGE_SIZE, -1);
-		if (state->small_hash_tables[i] == MAP_FAILED)
-			abort();
-	}
-	state->large_hash_table = mmap_random(PAGE_SIZE, -1);
-	if (state->large_hash_table == MAP_FAILED)
-		abort();
+	state->pagetables->index = pages_index;
 
 	DPRINTF("%d VA space bits, mask %16.16lx, getrandom() bytes %d\n",
 		malloc_user_va_space_bits, malloc_random_address_mask,
@@ -1320,7 +1546,9 @@ static void *aligned_malloc(size_t size, size_t alignment) {
 		// TODO separate mutexes for large pages and page table entries?
 		pthread_mutex_lock(&malloc_lock);
 		struct large_pagelist *new =
-			(struct large_pagelist *)pagetable_new();
+			(struct large_pagelist *)pagetable_new(
+				&state->pagetables,
+				sizeof(struct small_pagelist));
 		if (!new)
 			goto oom;
 		void *page = mmap_random(real_size, extra_mask);
@@ -1330,20 +1558,13 @@ static void *aligned_malloc(size_t size, size_t alignment) {
 		new->page = page;
 		new->size = size;
 
-		// Insert in hash table and list
-		unsigned int hash = malloc_hash(new->page);
-		new->hash_next = state->large_hash_table[hash];
-		state->large_hash_table[hash] = new;
+		// Insert in the multi level page table
+		middle_table_insert(&state->all_pages, new, page,
+				    malloc_user_va_space_bits,
+				    MIDDLE_PAGE_TYPE_LARGE);
 
-		// Insert in doubly linked global list
-		if (state->large_pages)
-			state->large_pages->prev = new;
-		new->next = state->large_pages;
-		new->prev = NULL;
-		state->large_pages = new;
-
-		DPRINTF("new large page %p .page=%p .size=%lx hash=%u\n", new,
-			new->page, new->size, hash);
+		DPRINTF("new large page %p .page=%p .size=%lx\n", new,
+			new->page, new->size);
 
 		state->large_count++;
 		/*
@@ -1451,7 +1672,9 @@ static void *aligned_malloc(size_t size, size_t alignment) {
 			}
 
 			// Not found, allocate a new page
-			struct small_pagelist *new = pagetable_new();
+			struct small_pagelist *new =
+				pagetable_new(&state->pagetables,
+					      sizeof(struct small_pagelist));
 			if (!new)
 				goto oom;
 
@@ -1460,6 +1683,7 @@ static void *aligned_malloc(size_t size, size_t alignment) {
 				goto oom;
 
 			new->page = page;
+			new->index = index;
 			/*
 			  While the pages returned by mmap() will be
 			  zeroed by the kernel, the page table entry
@@ -1468,10 +1692,10 @@ static void *aligned_malloc(size_t size, size_t alignment) {
 			*/
 			memset(new->bitmap, 0, sizeof(new->bitmap));
 
-			// Insert in hash table and list
-			unsigned int hash = malloc_hash(new->page);
-			new->hash_next = state->small_hash_tables[index][hash];
-			state->small_hash_tables[index][hash] = new;
+			// Insert in the multi level page table
+			middle_table_insert(&state->all_pages, new, page,
+					    malloc_user_va_space_bits,
+					    MIDDLE_PAGE_TYPE_SMALL);
 
 			// Insert in doubly linked global list
 			if (state->small_pages[index])
@@ -1498,9 +1722,9 @@ static void *aligned_malloc(size_t size, size_t alignment) {
 				fill_slot_junk(new, index, slot);
 
 			DPRINTF("new small pagetable at index %u %p .page=%p "
-				".rnd=%lx hash=%u\n",
+				".rnd=%lx\n",
 				index, new, new->page,
-				new->access_randomizer_state, hash);
+				new->access_randomizer_state);
 			state->small_count[index]++;
 			pagetables_dump("post adding new page table");
 		}
@@ -1562,52 +1786,42 @@ size_t malloc_usable_size(void *ptr) {
 	DPRINTF("malloc_usable_size(%p)\n", ptr);
 	unsigned long address = (unsigned long)ptr;
 	unsigned long page_address = address & PAGE_MASK;
-	unsigned int hash = malloc_hash((void *)page_address);
 
-	// Scan the slab pages if the page matches the pointer.
+	// Find the page in the multi level page table
 	// TODO separate mutexes for large pages and page table entries?
 	pthread_mutex_lock(&malloc_lock);
-	for (unsigned int i = 0; i < MAX_SIZE_CLASSES; i++) {
-		for (struct small_pagelist *p = state->small_hash_tables[i][hash]; p;
-		     p = p->hash_next) {
-			DPRINTF("pages[%u] .page=%p bm=%lx\n", i, p->page,
-				p->bitmap[0]);
-			if ((unsigned long)p->page == page_address) {
-				// Recover randomization
-				unsigned long offset = address &
-					((1 << (i + MIN_ALLOC_BITS)) - 1);
-				// Reserve the canary
-				ret = (1 << (i + MIN_ALLOC_BITS)) - offset -
-				      canary_bytes(i);
-				goto finish;
-			}
-		}
+	void **entry = middle_table_find(&state->all_pages, page_address,
+					 malloc_user_va_space_bits);
+	if (!entry) {
+		// Not found, maybe a bug in the calling program?
+		// TODO Optionally just ignore the error?
+		fprintf(stderr, "malloc_usable_size: %p not found!\n", ptr);
+		abort();
 	}
 
-	/*
-	  Not found in the small slabs, so let's try the large
-	  allocations next.
-	*/
-	DPRINTF("trying large list\n");
+	int type = (unsigned long)*entry & ~MIDDLE_PAGE_TYPE_MASK;
+	if (type == MIDDLE_PAGE_TYPE_SMALL) {
+		struct small_pagelist *p =
+			(void *)((unsigned long)*entry &
+				 MIDDLE_PAGE_TYPE_MASK);
 
-	for (struct large_pagelist *p = state->large_hash_table[hash]; p;
-	     p = p->hash_next) {
-		DPRINTF(".page=%p .size=%lx\n", p->page, p->size);
-		if ((unsigned long)p->page == page_address) {
-			DPRINTF("found\n");
-			// Recover randomization
-			unsigned long offset = address & ~PAGE_MASK;
-			ret = PAGE_ALIGN_UP(p->size) - offset;
-			goto finish;
-		}
+		// Recover randomization, reserve the canary
+		unsigned long offset = address &
+			((1UL << (p->index + MIN_ALLOC_BITS)) - 1);
+		ret = (1UL << (p->index + MIN_ALLOC_BITS)) - offset -
+		      canary_bytes(p->index);
+	} else {
+		struct large_pagelist *p =
+			(void *)((unsigned long)*entry &
+				 MIDDLE_PAGE_TYPE_MASK);
+
+		// Recover randomization
+		unsigned long offset = address & ~PAGE_MASK;
+		ret = PAGE_ALIGN_UP(p->size) - offset;
 	}
-	// Not found, maybe a bug in the calling program?
-	// TODO Optionally just ignore the error?
-	fprintf(stderr, "malloc_usable_size: %p not found!\n", ptr);
-	abort();
-finish:
 	// TODO more mutexes
 	pthread_mutex_unlock(&malloc_lock);
+finish:
 	DPRINTF("returning %lx\n", ret);
 	errno = saved_errno;
 	return ret;
@@ -1632,138 +1846,114 @@ void free(void *ptr) {
 	DPRINTF("free(%p)\n", ptr);
 	unsigned long address = (unsigned long)ptr;
 	unsigned long page_address = address & PAGE_MASK;
-	unsigned int hash = malloc_hash((void *)page_address);
 
-	// Scan the slab pages if the page matches the pointer.
+	// Find the page in the multi level page table
 	// TODO separate mutexes for large pages and page table entries?
 	pthread_mutex_lock(&malloc_lock);
-	for (unsigned int i = 0; i < MAX_SIZE_CLASSES; i++) {
-		for (struct small_pagelist *p = state->small_hash_tables[i][hash],
-			     *hash_prev = p; p;
-		     hash_prev = p, p = p->hash_next) {
-			DPRINTF("checking index %u hash %u list %p page %p\n",
-				i, hash, p, p->page);
-			if ((unsigned long)p->page == page_address) {
-				unsigned int bits = bitmap_bits(
-					1 << (i + MIN_ALLOC_BITS));
-				unsigned int slot = (address & ~PAGE_MASK) >>
-					(i + MIN_ALLOC_BITS);
-				bool was_full = bitmap_is_full(p->bitmap, bits);
-
-				// Check the canary of this slab
-				check_slot_canary(p, i, slot);
-
-				bitmap_clear(p->bitmap, slot);
-
-				// Refill the freed slab with its pattern
-				fill_slot_junk(p, i, slot);
-
-				/*
-				  Sweep the whole page: verify the
-				  canaries of all live slabs and the
-				  patterns of all free slabs.
-				*/
-				sweep_page(p, i);
-
-				if (bitmap_is_empty(p->bitmap, bits)) {
-					unsigned long guard_size =
-						get_guard_size(PAGE_SIZE);
-					// Immediately unmap pages
-					DPRINTF("unmap small %p (guards %lu)\n",
-						p->page, guard_size);
-					int r = munmap(
-						(void *)((unsigned long)p->page -
-							 guard_size),
-						PAGE_SIZE + 2 * guard_size);
-					if (r < 0) {
-						perror("munmap");
-						abort();
-					}
-
-					// Update hash table and list
-					if (hash_prev == p)
-						state->small_hash_tables[i][hash] = p->hash_next;
-					else
-						hash_prev->hash_next = p->hash_next;
-
-					// Update doubly linked global list
-					if (p->prev == NULL)
-						state->small_pages[i] = p->next;
-					else
-						p->prev->next = p->next;
-					if (p->next)
-						p->next->prev = p->prev;
-
-					// Update the free slabs list
-					small_free_pages_remove(i, p);
-
-					pagetable_free(p);
-				} else if (was_full) {
-					/*
-					  The page was full before this
-					  free(): add it to the free
-					  slabs list.
-					*/
-					small_free_pages_add(i, p);
-				}
-				goto found;
-			}
-		}
+	void **entry = middle_table_find(&state->all_pages, page_address,
+					 malloc_user_va_space_bits);
+	if (!entry) {
+		// Not found, maybe a bug in the calling program?
+		// TODO Optionally just ignore the error?
+		fprintf(stderr, "free: %p not found!\n", ptr);
+		abort();
 	}
 
-	/*
-	  Not found in the small slabs, so let's try the large
-	  allocations next.
-	*/
-	DPRINTF("trying large list\n");
+	int type = (unsigned long)*entry & ~MIDDLE_PAGE_TYPE_MASK;
+	if (type == MIDDLE_PAGE_TYPE_SMALL) {
+		struct small_pagelist *p =
+			(void *)((unsigned long)*entry &
+				 MIDDLE_PAGE_TYPE_MASK);
+		unsigned int i = p->index;
+		unsigned int bits = bitmap_bits(1 << (i + MIN_ALLOC_BITS));
+		unsigned int slot = (address & ~PAGE_MASK) >>
+			(i + MIN_ALLOC_BITS);
+		bool was_full = bitmap_is_full(p->bitmap, bits);
 
-	for (struct large_pagelist *p = state->large_hash_table[hash],
-		     *hash_prev = p; p;
-	     hash_prev = p, p = p->hash_next) {
-		DPRINTF(".page=%p .size=%lx\n", p->page, p->size);
-		if ((unsigned long)p->page == page_address) {
-			// Immediately unmap all freed memory
-			unsigned long guard_size = get_guard_size(p->size);
-			DPRINTF("unmap large %p +%lu + guard %lu\n", p->page,
-				p->size, guard_size);
+		// Check the canary of this slab
+		check_slot_canary(p, i, slot);
+
+		bitmap_clear(p->bitmap, slot);
+
+		// Refill the freed slab with its pattern
+		fill_slot_junk(p, i, slot);
+
+		/*
+		  Sweep the whole page: verify the canaries of all
+		  live slabs and the patterns of all free slabs.
+		*/
+		sweep_page(p, i);
+
+		if (bitmap_is_empty(p->bitmap, bits)) {
+			unsigned long guard_size =
+				get_guard_size(PAGE_SIZE);
+			// Immediately unmap pages
+			DPRINTF("unmap small %p (guards %lu)\n",
+				p->page, guard_size);
 			int r = munmap(
-				(void *)((unsigned long)p->page - guard_size),
-				p->size + 2 * guard_size);
+				(void *)((unsigned long)p->page -
+					 guard_size),
+				PAGE_SIZE + 2 * guard_size);
 			if (r < 0) {
 				perror("munmap");
 				abort();
 			}
 
-			// Update hash table and list
-			if (hash_prev == p)
-				state->large_hash_table[hash] = p->hash_next;
-			else
-				hash_prev->hash_next = p->hash_next;
+			// Remove from the multi level page table
+			middle_table_delete(&state->all_pages, page_address,
+					    malloc_user_va_space_bits);
 
 			// Update doubly linked global list
 			if (p->prev == NULL)
-				state->large_pages = p->next;
+				state->small_pages[i] = p->next;
 			else
 				p->prev->next = p->next;
 			if (p->next)
 				p->next->prev = p->prev;
 
-			pagetable_free((struct small_pagelist *)p);
-			goto found;
+			// Update the free slabs list
+			small_free_pages_remove(i, p);
+
+			pagetable_free(&state->pagetables, p);
+		} else if (was_full) {
+			/*
+			  The page was full before this free(): add it
+			  to the free slabs list.
+			*/
+			small_free_pages_add(i, p);
 		}
+	} else {
+		struct large_pagelist *p =
+			(void *)((unsigned long)*entry &
+				 MIDDLE_PAGE_TYPE_MASK);
+
+		// Immediately unmap all freed memory
+		unsigned long guard_size = get_guard_size(p->size);
+		DPRINTF("unmap large %p +%lu + guard %lu\n", p->page,
+			p->size, guard_size);
+		int r = munmap(
+			(void *)((unsigned long)p->page - guard_size),
+			p->size + 2 * guard_size);
+		if (r < 0) {
+			perror("munmap");
+			abort();
+		}
+
+		// Remove from the multi level page table
+		middle_table_delete(&state->all_pages, page_address,
+				    malloc_user_va_space_bits);
+
+		state->large_count--;
+
+		pagetable_free(&state->pagetables,
+			       (struct small_pagelist *)p);
 	}
-	// Not found, maybe a bug in the calling program?
-	// TODO Optionally just ignore the error?
-	fprintf(stderr, "free: %p not found!\n", ptr);
-	abort();
-found:
 	// TODO more mutexes
 	pthread_mutex_unlock(&malloc_lock);
 	pagetables_dump("post free");
 finish:
 	errno = saved_errno;
 }
-
 /*
   See manual page for calloc(). Locking is handled by malloc().
 */
@@ -1974,7 +2164,104 @@ void abort(void) {
 }
 #endif // !LIBC
 
+#if !LIBC
+/*
+  Deterministic self test for the multi level page tables. Real
+  page table entries are inserted with fake low page addresses:
+  real pages are never mapped below 1 MiB, so the fake pages can't
+  collide with them. The addresses collide in the high address
+  bits, so the expansion of middle tables and their collapsing on
+  deletion are exercised.
+*/
+static void middle_table_test(void) {
+	static const unsigned long addr[] = { 0x10000, 0x11000, 0x12000,
+					      0x90000 };
+	void *entries[sizeof(addr) / sizeof(addr[0])];
+	unsigned int count = sizeof(addr) / sizeof(addr[0]);
+
+	// The first entry is a large page, the rest are small pages
+	entries[0] = pagetable_new(&state->pagetables,
+				   sizeof(struct small_pagelist));
+	assert(entries[0]);
+	((struct large_pagelist *)entries[0])->page = (void *)addr[0];
+	((struct large_pagelist *)entries[0])->size = PAGE_SIZE;
+	middle_table_insert(&state->all_pages, entries[0],
+			    (void *)addr[0], malloc_user_va_space_bits,
+			    MIDDLE_PAGE_TYPE_LARGE);
+
+	for (unsigned int i = 1; i < count; i++) {
+		entries[i] = pagetable_new(&state->pagetables,
+					   sizeof(struct small_pagelist));
+		assert(entries[i]);
+		((struct small_pagelist *)entries[i])->page =
+			(void *)addr[i];
+		((struct small_pagelist *)entries[i])->index = 0;
+		middle_table_insert(&state->all_pages, entries[i],
+				    (void *)addr[i],
+				    malloc_user_va_space_bits,
+				    MIDDLE_PAGE_TYPE_SMALL);
+	}
+
+	pagetables_dump("post middle table insert");
+
+	// Every entry must be found, and no other page
+	for (unsigned int i = 0; i < count; i++) {
+		void **entry = middle_table_find(
+			&state->all_pages, addr[i],
+			malloc_user_va_space_bits);
+
+		assert(entry);
+		assert(((unsigned long)*entry &
+			~MIDDLE_PAGE_TYPE_MASK) ==
+		       (i == 0 ? MIDDLE_PAGE_TYPE_LARGE :
+				  MIDDLE_PAGE_TYPE_SMALL));
+		assert((void *)((unsigned long)*entry &
+				MIDDLE_PAGE_TYPE_MASK) == entries[i]);
+	}
+	assert(!middle_table_find(&state->all_pages, 0x15000,
+				  malloc_user_va_space_bits));
+
+	/*
+	  Deleting all entries must collapse the middle tables. The
+	  lone page in the upper middle table is deleted first: the
+	  lower middle table of the other pages is then the only
+	  entry left, and it must be kept instead of hoisted,
+	  because it is indexed with the shift of its own level.
+	*/
+	static const unsigned int del_order[] = { 3, 0, 1, 2 };
+
+	for (unsigned int k = 0; k < count; k++) {
+		unsigned int i = del_order[k];
+
+		middle_table_delete(&state->all_pages, addr[i],
+				    malloc_user_va_space_bits);
+		assert(!middle_table_find(&state->all_pages, addr[i],
+					  malloc_user_va_space_bits));
+
+		// The remaining pages must still be found
+		for (unsigned int j = k + 1; j < count; j++)
+			assert(middle_table_find(
+				&state->all_pages, addr[del_order[j]],
+				malloc_user_va_space_bits));
+	}
+
+	// The multi level page table must be empty
+	assert(!state->all_pages);
+
+	for (unsigned int i = 0; i < count; i++)
+		pagetable_free(&state->pagetables, entries[i]);
+}
+#endif // !LIBC
+
 int main(void) {
+#if !LIBC
+	/*
+	  In passthrough mode the state is not initialized, so the
+	  self test of the multi level page tables can't run.
+	*/
+	if (!malloc_passthrough)
+		middle_table_test();
+#endif
 	for (int i = 0; i < ROUNDS1; i++) {
 		void *ptrv[ROUNDS2];
 		for (int j = 0; j < ROUNDS2; j++) {

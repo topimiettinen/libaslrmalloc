@@ -47,6 +47,18 @@ The page tables are allocated from a dedicated slab pool.
 This means that the page tables will not be adjacent to memory given to the callers of the library.
 As an exception, the main state occupies several smaller slabs, since it will never be freed.
 
+The live pages are indexed with a multi level page table, a path compressed radix tree similar
+to CPU page tables, keyed by the page address. A slot holds a pointer to a small or large page
+table entry, or to a middle table of 64 slots, with the type identified by the lowest bits of
+the pointer. A middle table is expanded only when two pages collide in the same slot, and a
+middle table with only one leaf entry left is replaced by the entry, so leaf entries can be
+at any level and the number of middle tables stays small. `free()` and `malloc_usable_size()` find the
+page of a pointer with at most a few table lookups, without scanning hash table chains. The
+middle tables are allocated from a separate internal slab pool.
+
+The page tables of small slab pages also stay in per size class lists, and the pages with free
+slabs in separate lists, so `malloc()` finds a page with a free slab without scanning the pages.
+
 New memory is allocated with `mmap()` and the address of the new memory is randomized with `getrandom()`.
 Flag `MAP_FIXED_NOREPLACE` is used to avoid mapping new memory over an existing memory mapping.
 If the kernel rejects the address, `mmap()` is retried with a new random address.
@@ -111,10 +123,6 @@ Fix bugs.
 
 Integration, packaging, CI etc.
 
-When more slabs or large pages are needed, a hash table is used with linked lists to connect them to main structure.
-This means that current implementation is O(N) for `free()` for large number of allocations (though O(1) for the first 512).
-This should be optimized to use modern tree structures to speed up freeing memory without weakening ASLR.
-
 For some loss of memory (which is secondary), further low bits of the start address could randomized always
 (select larger slab size than requested, use extra space for randomization).
 
@@ -154,4 +162,4 @@ That should only affect kernel's internal VMA structures, not CPU page tables.
 
 On Intel CPUs, `pkey_mprotect()` could be used to protect internal structures with [pkeys](https://man7.org/linux/man-pages/man7/pkeys.7.html) (weakly).
 
-Fully used slab pages could be kept in separate page table lists, so they wouldn't be consulted when looking for a free slab.
+The internal page table slab pools could also use a multi level page table to speed up `pagetable_free()`.
