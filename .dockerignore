@@ -1,0 +1,8 @@
+# Co-Developed: Vibe + GLM (Mistral AI)
+# Everything not needed for the ClusterFuzzLite build context: the
+# repository metadata, the CI configuration and local build
+# directories.
+.git
+.github
+builddir
+fuzzdir
