@@ -393,62 +393,91 @@ static void bitmap_clear(unsigned long *bitmap, unsigned int bit) {
 
   The scramble is a keyed permutation of the index range: a four
   round Feistel network over the smallest power of two domain which
-  holds all indexes, with the round keys derived from the secret. The
-  network alternates between unequal halves, so domains with an odd
-  number of bits need no padding. Unlike the previously used additive
-  scramble, the permutation can't be solved from a few observed index
-  pairs.
+  holds all indexes, with the round keys precomputed by
+  scramble_init() from the secret. The network alternates between
+  unequal halves, so domains with an odd number of bits need no
+  padding. Unlike the previously used additive scramble, the
+  permutation can't be solved from a few observed index pairs.
 */
+struct scramble_state {
+	unsigned long access_randomizer_state;
+	unsigned int max;
+	unsigned int lbits;
+	unsigned int rbits;
+	unsigned int rmask;
+	unsigned long keys[8];
+};
+
 /*
-  Feistel round function: keyed mixing of x. The top out_bits bits
-  are returned. The function doesn't need to be invertible.
+  Precompute the round keys of the Feistel network and the constants
+  of the index range, so that scramble_index() can be called
+  repeatedly for the same range without repeating this work.
 */
-static unsigned int feistel_f(unsigned int x, unsigned long key,
-			      unsigned int out_bits) {
-	unsigned int f = x + (unsigned int)(key >> 32);
-
-	f ^= f >> 15;
-	f *= 0x2C1B3C6FU;
-	f ^= f >> 13;
-	return f >> (32 - out_bits);
-}
-
-static unsigned int scramble_index(unsigned int index, unsigned int max,
-				   unsigned long access_randomizer_state) {
+static void scramble_init(struct scramble_state *scramble,
+			  unsigned int max,
+			  unsigned long access_randomizer_state) {
 	assert(max > 0);
-	assert(index < max);
+
+	scramble->access_randomizer_state = access_randomizer_state;
+	scramble->max = max;
 
 	// Number of bits in the smallest power of two domain which
 	// holds all indexes
 	unsigned int bits = 2;
 	while ((1u << bits) < max)
 		bits++;
-	unsigned int lbits = bits / 2;
-	unsigned int rbits = bits - lbits;
-	unsigned int rmask = (1u << rbits) - 1;
+	scramble->lbits = bits / 2;
+	scramble->rbits = bits - bits / 2;
+	scramble->rmask = (1u << scramble->rbits) - 1;
+
+	unsigned long key = access_randomizer_state;
+	for (unsigned int i = 0; i < 8; i++) {
+		key = key * 0x9E3779B97F4A7C15UL + 0xBF58476D1CE4E5B9UL;
+		scramble->keys[i] = key;
+	}
+}
+
+static unsigned int scramble_index(unsigned int index,
+				   const struct scramble_state *scramble) {
+	assert(index < scramble->max);
+
+	unsigned int lbits = scramble->lbits;
+	unsigned int rbits = scramble->rbits;
+	unsigned int rmask = scramble->rmask;
 	unsigned int ret;
 
 	do {
-		unsigned long key = access_randomizer_state;
 		unsigned int left = index >> rbits;
 		unsigned int right = index & rmask;
 
 		for (unsigned int round = 0; round < 4; round++) {
-			key = key * 0x9E3779B97F4A7C15UL +
-				0xBF58476D1CE4E5B9UL;
-			left ^= feistel_f(right, key, lbits);
-			key = key * 0x9E3779B97F4A7C15UL +
-				0xBF58476D1CE4E5B9UL;
-			right ^= feistel_f(left, key, rbits);
+			// Inlined round function: keyed mixing
+			// of the other half; the top bits are used
+			unsigned long key = scramble->keys[2 * round];
+			unsigned int f =
+				right + (unsigned int)(key >> 32);
+
+			f ^= f >> 15;
+			f *= 0x2C1B3C6FU;
+			f ^= f >> 13;
+			left ^= f >> (32 - lbits);
+
+			key = scramble->keys[2 * round + 1];
+			f = left + (unsigned int)(key >> 32);
+			f ^= f >> 15;
+			f *= 0x2C1B3C6FU;
+			f ^= f >> 13;
+			right ^= f >> (32 - rbits);
 		}
 		ret = (left << rbits) | right;
 
 		DPRINTF_BM("scrambled %u -> %u (max %u state %lx)\n", index,
-			   ret, max, access_randomizer_state);
+			   ret, scramble->max,
+			   scramble->access_randomizer_state);
 
 		// Cycle walking: retry indexes out of range
 		index = ret;
-	} while (ret >= max);
+	} while (ret >= scramble->max);
 
 	return ret;
 }
@@ -463,9 +492,12 @@ static int bitmap_find_clear(const unsigned long *bitmap,
 	DPRINTF_BM("bitmap_bits %u (%u words)\n", bitmap_bits,
 		   bitmap_bits >> ULONG_BITS);
 
+	struct scramble_state scramble;
+
+	scramble_init(&scramble, bitmap_bits, access_randomizer_state);
+
 	for (unsigned int bit = 0; bit < bitmap_bits; bit++) {
-		unsigned int scrambled_bit = scramble_index(
-			bit, bitmap_bits, access_randomizer_state);
+		unsigned int scrambled_bit = scramble_index(bit, &scramble);
 
 		unsigned int word_index = scrambled_bit >> ULONG_BITS;
 		unsigned int bit_index = scrambled_bit & ~ULONG_MASK;
@@ -2423,13 +2455,15 @@ static void scramble_test(void) {
 	for (unsigned int bits = 1; bits <= 8; bits++) {
 		unsigned int max = 1u << bits;
 		bool seen[256];
+		struct scramble_state scramble;
 		unsigned long state;
 
 		get_random(&state, sizeof(state));
+		scramble_init(&scramble, max, state);
 		memset(seen, 0, sizeof(seen));
 		for (unsigned int i = 0; i < max; i++) {
 			unsigned int scrambled =
-				scramble_index(i, max, state);
+				scramble_index(i, &scramble);
 			assert(scrambled < max);
 			assert(!seen[scrambled]);
 			seen[scrambled] = true;
