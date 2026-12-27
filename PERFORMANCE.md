@@ -33,7 +33,7 @@ The CI benchmark job builds with `-O0` (the debug default); production builds wi
 
 ## Hot path changes
 
-Four commits removed the operations scaling with the number of live pages:
+Five commits removed the operations scaling with the number of live pages:
 
 1. **Add performance benchmarks**: the suite described above.
 2. **Speed up small allocation slab search**: per size class lists of pages with free slabs,
@@ -44,6 +44,8 @@ Four commits removed the operations scaling with the number of live pages:
 4. **Speed up freeing of page table entries**: the pages of the first internal slab pool are
    managed by the entry in their last slot, so freeing a page table entry is constant time,
    and the pool pages are in doubly linked lists for constant time removal.
+5. **Speed up allocating page table entries**: the pool pages with free slots are kept in
+   lists, so a new page table entry is found without scanning full pool pages.
 
 ## Results
 
@@ -100,9 +102,6 @@ changes.
 
 ## Remaining known costs
 
-- The search of a free page table slot in `pagetable_new()` still scans the pages of the
-  internal pools. It only runs when a new page is mapped, not per allocation, and could get
-  a list of pages with free slots like the free slabs lists (noted in `DESIGN.md`).
 - `sweep_page()` verifies the canaries and patterns of the whole page on every `free()`:
   constant per page work, by design.
 - Every page address is randomized with `getrandom()`, every mapping is surrounded by guard

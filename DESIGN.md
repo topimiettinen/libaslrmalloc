@@ -84,9 +84,9 @@ Filling can be turned off at runtime.
 The costs of `malloc()`, `free()` and `malloc_usable_size()` don't grow with the number of
 live pages: `malloc()` finds a page with a free slab from the free slabs lists, `free()` and
 `malloc_usable_size()` find the page of a pointer with a few multi level page table lookups,
-and freeing the page table entries of a freed page is constant time. Mapping and unmapping
-a page also updates the multi level page table, paying for the table insert or delete with
-the expansion or collapsing of the middle tables.
+and the page table entries are allocated from lists of pool pages with free slots and freed
+in constant time. Mapping and unmapping a page also updates the multi level page table,
+paying for the table insert or delete with the expansion or collapsing of the middle tables.
 
 The remaining per page costs are deliberate security features: `getrandom()` is called for
 every page address, every mapping is surrounded by guard pages, `free()` immediately unmaps
@@ -180,4 +180,3 @@ That should only affect kernel's internal VMA structures, not CPU page tables.
 
 On Intel CPUs, `pkey_mprotect()` could be used to protect internal structures with [pkeys](https://man7.org/linux/man-pages/man7/pkeys.7.html) (weakly).
 
-The search of a free page table slot in `pagetable_new()` scans the pages of the internal slab pools, and could use a list of pages with free slots, like the free slabs lists of small pages.

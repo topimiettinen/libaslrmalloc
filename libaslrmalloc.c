@@ -150,6 +150,9 @@ struct malloc_state {
 	struct small_pagelist *pagetables;
 	// Page table entries of the middle tables
 	struct small_pagelist *middle_pagetables;
+	// Pages of the internal pools with free page table slots
+	struct small_pagelist *pagetable_free_pages;
+	struct small_pagelist *middle_pagetable_free_pages;
 	// All live pages, indexed by page address
 	void *all_pages;
 	struct small_pagelist *small_pages[MAX_SIZE_CLASSES];
@@ -789,6 +792,47 @@ static void pagetables_dump(const char *label) {
 			  malloc_user_va_space_bits, 0);
 }
 /*
+  The list of pages with free slots of a page table slab pool.
+*/
+static struct small_pagelist **pool_free_pages(
+	struct small_pagelist **pagetable) {
+	if (pagetable == &state->pagetables)
+		return &state->pagetable_free_pages;
+	return &state->middle_pagetable_free_pages;
+}
+
+/*
+  Add a page of a page table slab pool to the list of pages with
+  free slots.
+*/
+static void pool_free_pages_add(struct small_pagelist **pagetable,
+				struct small_pagelist *p) {
+	struct small_pagelist **free_pages = pool_free_pages(pagetable);
+
+	p->free_prev = NULL;
+	p->free_next = *free_pages;
+	if (*free_pages)
+		(*free_pages)->free_prev = p;
+	*free_pages = p;
+}
+
+/*
+  Remove a page of a page table slab pool from the list of pages
+  with free slots.
+*/
+static void pool_free_pages_remove(struct small_pagelist **pagetable,
+				   struct small_pagelist *p) {
+	struct small_pagelist **free_pages = pool_free_pages(pagetable);
+
+	if (p->free_prev)
+		p->free_prev->free_next = p->free_next;
+	else
+		*free_pages = p->free_next;
+	if (p->free_next)
+		p->free_next->free_prev = p->free_prev;
+}
+
+/*
   Allocate a page table entry for internal use from dedicated page
   table slab pools, with slots of the given size. The pages of the
   first pool are managed by an entry stored in the page itself,
@@ -801,8 +845,13 @@ static struct small_pagelist *pagetable_new(struct small_pagelist **pagetable,
 
 	unsigned int index = get_index(size);
 	for (;;) {
-		for (struct small_pagelist *p = *pagetable; p;
-		     p = p->next) {
+		/*
+		  Find a free slot from the pages with free slots:
+		  every page in the list has at least one, so full
+		  pages are not scanned.
+		*/
+		for (struct small_pagelist *p = *pool_free_pages(pagetable);
+		     p; p = p->free_next) {
 			int offset = bitmap_find_clear(
 				p->bitmap, bitmap_bits(size),
 				p->access_randomizer_state);
@@ -811,6 +860,15 @@ static struct small_pagelist *pagetable_new(struct small_pagelist **pagetable,
 				ret = ptr_to_offset_in_page(p->page, index,
 							    offset);
 				bitmap_set(p->bitmap, offset);
+				/*
+				  Remove the page from the list if it
+				  became full: allocations no longer
+				  need it.
+				*/
+				if (bitmap_is_full(p->bitmap,
+						   bitmap_bits(size)))
+					pool_free_pages_remove(pagetable,
+							       p);
 				goto found;
 			}
 		}
@@ -853,6 +911,9 @@ static struct small_pagelist *pagetable_new(struct small_pagelist **pagetable,
 			new->access_randomizer_state);
 		// New page is inserted at head of list, retry.
 		*pagetable = new;
+
+		// The new page has free slots
+		pool_free_pages_add(pagetable, new);
 	}
 
 found:
@@ -908,6 +969,13 @@ static void pagetable_free(struct small_pagelist **pagetable,
 			(p->index + MIN_ALLOC_BITS);
 	DPRINTF("found match %p == %p, clearing bit %u (index %d)\n",
 		entry, p->page, bit, p->index);
+	/*
+	  A full page is not in the list of pages with free slots:
+	  the freed slot adds it back, unless the page becomes empty
+	  and is unmapped.
+	*/
+	bool was_full = bitmap_is_full(
+		p->bitmap, bitmap_bits(1 << (p->index + MIN_ALLOC_BITS)));
 	bitmap_clear(p->bitmap, bit);
 
 	/*
@@ -931,6 +999,9 @@ static void pagetable_free(struct small_pagelist **pagetable,
 		  the page is unmapped.
 		*/
 		struct small_pagelist *next = p->next;
+
+		// Remove from the list of pages with free slots
+		pool_free_pages_remove(pagetable, p);
 		int r = munmap((void *)((unsigned long)p->page -
 					guard_size),
 			       PAGE_SIZE + 2 * guard_size);
@@ -950,6 +1021,12 @@ static void pagetable_free(struct small_pagelist **pagetable,
 		*/
 		if (pagetable != &state->pagetables)
 			pagetable_free(&state->pagetables, p);
+	} else if (was_full) {
+		/*
+		  The page was full before this free(): add it to the
+		  list of pages with free slots.
+		*/
+		pool_free_pages_add(pagetable, p);
 	}
 }
 
@@ -1492,6 +1569,8 @@ static __attribute__((constructor)) void init(void) {
 	// Copy temporary bitmap
 	state->pagetables->bitmap[0] = temp_bitmap;
 	state->pagetables->index = pages_index;
+	// The state page has free page table slots
+	pool_free_pages_add(&state->pagetables, state->pagetables);
 
 	DPRINTF("%d VA space bits, mask %16.16lx, getrandom() bytes %d\n",
 		malloc_user_va_space_bits, malloc_random_address_mask,
@@ -2274,6 +2353,7 @@ static void middle_table_test(void) {
 	// must be empty: the pool page must have been unmapped
 	assert(!state->all_pages);
 	assert(!state->middle_pagetables);
+	assert(!state->middle_pagetable_free_pages);
 
 	for (unsigned int i = 0; i < count; i++)
 		pagetable_free(&state->pagetables, entries[i]);
