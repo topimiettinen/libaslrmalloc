@@ -1256,7 +1256,7 @@ static void init_from_profile(const char *prefix) {
 		prefix,
 		program_invocation_short_name
 	);
-	if (r < 0 || r > sizeof(profile_path))
+	if (r < 0 || r >= sizeof(profile_path))
 		return;
 	/* Flawfinder: ignore */
 	profile_file = open(profile_path, O_RDONLY);
@@ -1268,7 +1268,7 @@ static void init_from_profile(const char *prefix) {
 			     "%s/libaslrmalloc/default.profile",
 			     prefix
 			     );
-		if (r < 0 || r > sizeof(profile_path))
+		if (r < 0 || r >= sizeof(profile_path))
 			return;
 		/* Flawfinder: ignore */
 		profile_file = open(profile_path, O_RDONLY);
@@ -1334,8 +1334,11 @@ static void init_from_profiles(void) {
 			if (home) {
 				/* Flawfinder: ignore */
 				char home_config[PATH_MAX];
-				snprintf(home_config, sizeof(home_config),
-					 "%s/.config", home);
+				int r = snprintf(
+					home_config, sizeof(home_config),
+					"%s/.config", home);
+				if (r < 0 || r >= sizeof(home_config))
+					return;
 				init_from_profile(home_config);
 			}
 		}
