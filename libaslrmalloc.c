@@ -96,12 +96,14 @@
 
 /*
   small_pagelist is used for allocating small (16 ... 2048) byte
-  slabs and also page tables for internal use. Fields prev and
-  hash_next are not used for page tables.
+  slabs and also page tables for internal use. Fields prev,
+  hash_next, free_next and free_prev are not used for page
+  tables.
 */
 struct small_pagelist {
 	struct small_pagelist *next, *prev;
 	struct small_pagelist *hash_next;
+	struct small_pagelist *free_next, *free_prev;
 	void *page;
 	unsigned long bitmap[BITMAP_ULONGS];
 	unsigned long access_randomizer_state;
@@ -126,6 +128,8 @@ struct malloc_state {
 	// b16, b32, b64, b128, b256, b512, b1024, b2048;
 	struct small_pagelist *pagetables;
 	struct small_pagelist *small_pages[MAX_SIZE_CLASSES];
+	// Pages with at least one free slab, one list per size class
+	struct small_pagelist *small_free_pages[MAX_SIZE_CLASSES];
 	struct large_pagelist *large_pages;
 	struct small_pagelist **small_hash_tables[MAX_SIZE_CLASSES];
 	struct large_pagelist **large_hash_table;
@@ -431,6 +435,34 @@ static bool bitmap_is_empty(const unsigned long *bitmap,
 		DPRINTF_BM("checking index %u word %lx mask %lx bits left %d\n", i,
 			word, mask, bitmap_bits - b);
 		if (word != 0) {
+			DPRINTF_BM("returning false\n");
+			return false;
+		}
+	}
+	DPRINTF_BM("returning true\n");
+	return true;
+}
+
+/*
+  Check if all bits in the bitmap are set. Not all words in the
+  bitmap are used in full.
+*/
+static bool bitmap_is_full(const unsigned long *bitmap,
+			   unsigned int bitmap_bits) {
+	DPRINTF_BM("bitmap_bits %u (%u words)\n", bitmap_bits,
+		bitmap_bits >> ULONG_BITS);
+
+	for (unsigned int b = 0; b < bitmap_bits; b += 1 << ULONG_BITS) {
+		unsigned int i = b >> ULONG_BITS;
+		unsigned long mask = (unsigned long)-1;
+
+		if (bitmap_bits - b < ULONG_SIZE)
+			mask = (1UL << (bitmap_bits - b)) - 1;
+		unsigned long word = bitmap[i] & mask;
+
+		DPRINTF_BM("checking index %u word %lx mask %lx bits left %d\n", i,
+			word, mask, bitmap_bits - b);
+		if (word != mask) {
 			DPRINTF_BM("returning false\n");
 			return false;
 		}
@@ -817,6 +849,32 @@ static void pagetable_free(struct small_pagelist *entry) {
 	}
 	fprintf(stderr, "pagetable_free: %p not found!\n", entry);
 	abort();
+}
+
+/*
+  Add a page to the per size class list of pages with free slabs.
+*/
+static void small_free_pages_add(unsigned int index,
+				 struct small_pagelist *p) {
+	p->free_prev = NULL;
+	p->free_next = state->small_free_pages[index];
+	if (state->small_free_pages[index])
+		state->small_free_pages[index]->free_prev = p;
+	state->small_free_pages[index] = p;
+}
+
+/*
+  Remove a page from the per size class list of pages with free
+  slabs.
+*/
+static void small_free_pages_remove(unsigned int index,
+				    struct small_pagelist *p) {
+	if (p->free_prev)
+		p->free_prev->free_next = p->free_next;
+	else
+		state->small_free_pages[index] = p->free_next;
+	if (p->free_next)
+		p->free_next->free_prev = p->free_prev;
 }
 
 static void is_yes(const char *str, bool *ret) {
@@ -1317,12 +1375,15 @@ static void *aligned_malloc(size_t size, size_t alignment) {
 		pthread_mutex_lock(&malloc_lock);
 
 		for (;;) {
-			// Try to find a free entry in the free slabs
-			for (struct small_pagelist *p = state->small_pages[index];
-			     p; p = p->next) {
-				if ((unsigned long)p->page & ~extra_mask)
-					continue;
-
+			/*
+			  Try to find a free entry in the pages with
+			  free slabs. All slab pages are page
+			  aligned, so they satisfy any alignment of
+			  a small slab.
+			*/
+			for (struct small_pagelist *p =
+				     state->small_free_pages[index];
+			     p; p = p->free_next) {
 				int offset = bitmap_find_clear(
 					p->bitmap, bitmap_bits(real_size),
 					p->access_randomizer_state);
@@ -1335,6 +1396,16 @@ static void *aligned_malloc(size_t size, size_t alignment) {
 					ret = ptr_to_offset_in_page(
 						p->page, index, offset);
 					bitmap_set(p->bitmap, offset);
+					/*
+					  Remove the page from the free
+					  slabs list if it became full:
+					  allocations no longer need it.
+					*/
+					if (bitmap_is_full(
+						    p->bitmap,
+						    bitmap_bits(real_size)))
+						small_free_pages_remove(
+							index, p);
 					/*
 					  Randomize start of for example 1600
 					  byte allocation with 32 byte alignment
@@ -1408,6 +1479,9 @@ static void *aligned_malloc(size_t size, size_t alignment) {
 			new->next = state->small_pages[index];
 			new->prev = NULL;
 			state->small_pages[index] = new;
+
+			// All slabs of the new page are free
+			small_free_pages_add(index, new);
 
 			get_random(&new->access_randomizer_state,
 				   sizeof(new->access_randomizer_state));
@@ -1574,6 +1648,7 @@ void free(void *ptr) {
 					1 << (i + MIN_ALLOC_BITS));
 				unsigned int slot = (address & ~PAGE_MASK) >>
 					(i + MIN_ALLOC_BITS);
+				bool was_full = bitmap_is_full(p->bitmap, bits);
 
 				// Check the canary of this slab
 				check_slot_canary(p, i, slot);
@@ -1619,7 +1694,17 @@ void free(void *ptr) {
 					if (p->next)
 						p->next->prev = p->prev;
 
+					// Update the free slabs list
+					small_free_pages_remove(i, p);
+
 					pagetable_free(p);
+				} else if (was_full) {
+					/*
+					  The page was full before this
+					  free(): add it to the free
+					  slabs list.
+					*/
+					small_free_pages_add(i, p);
 				}
 				goto found;
 			}
