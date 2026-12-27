@@ -173,3 +173,47 @@ perf = executable('perf',
 benchmark('perf', perf, timeout: 300)
 benchmark('perf-passthrough', perf,
   env: ['LIBASLRMALLOC_PASSTHROUGH=1'], timeout: 300)
+
+#
+# Fuzzing
+#
+fuzzing = get_option('fuzzing')
+if fuzzing != 'off'
+  # Rename the allocator symbols the same way as the DEBUG self test
+  # builds, so that the fuzz target and the sanitizer runtimes keep
+  # their own memory allocation functions.
+  fuzz_cflags = [cflags,
+    '-Dmalloc=xmalloc',
+    '-Dmalloc_usable_size=xmalloc_usable_size',
+    '-Dfree=xfree',
+    '-Dcalloc=xcalloc',
+    '-Drealloc=xrealloc',
+    '-Dreallocarray=xreallocarray',
+    '-Dposix_memalign=xposix_memalign',
+    '-Daligned_alloc=xaligned_alloc',
+    '-Dmemalign=xmemalign',
+    '-Dvalloc=xvalloc',
+    '-Dpvalloc=xpvalloc',
+  ]
+  fuzz_link_args = []
+
+  if fuzzing == 'libfuzzer'
+    fuzz_cflags += ['-fsanitize=fuzzer-no-link']
+    fuzz_link_args = ['-fsanitize=fuzzer']
+  else
+    fuzz_cflags += ['-DSTANDALONE']
+  endif
+
+  fuzz = executable('fuzz',
+    'tests/fuzz.c',
+    'libaslrmalloc.c',
+    dependencies: [dl, threads],
+    c_args: fuzz_cflags,
+    link_args: fuzz_link_args,
+  )
+
+  if fuzzing == 'standalone'
+    # Deterministic pseudo random test: a crash fails the test suite.
+    test('fuzz', fuzz, timeout: 120)
+  endif
+endif

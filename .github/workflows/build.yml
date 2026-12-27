@@ -45,7 +45,7 @@ jobs:
       - name: Install packages
         run: sudo apt-get install build-essential gcc clang meson
       - name: Setup
-        run: meson setup builddir/
+        run: meson setup builddir/ -Dfuzzing=standalone
       - name: Compile with (${{ env.CC }})
         run: meson compile -C builddir/ -v
       - name: Test
@@ -82,7 +82,7 @@ jobs:
       - name: Install packages
         run: sudo apt-get install build-essential gcc clang meson
       - name: Setup
-        run: meson setup builddir/
+        run: meson setup builddir/ -Dfuzzing=standalone
       - name: Compile with (${{ env.CC }})
         run: meson compile -C builddir/ -v
       - name: Test
@@ -112,7 +112,7 @@ jobs:
       - name: Install packages
         run: sudo apt-get install build-essential gcc meson
       - name: Setup
-        run: meson setup builddir/
+        run: meson setup builddir/ -Dfuzzing=standalone
       - name: Compile
         run: meson compile -C builddir/ -v
       - name: Benchmark
@@ -151,7 +151,7 @@ jobs:
       - name: Install packages
         run: sudo apt-get install build-essential gcc clang meson libubsan1
       - name: Setup
-        run: meson setup builddir/ -Db_sanitize=undefined "-Db_lundef=${MESON_LUNDEF}"
+        run: meson setup builddir/ -Db_sanitize=undefined "-Db_lundef=${MESON_LUNDEF}" -Dfuzzing=standalone
       - name: Compile with (${{ env.CC }})
         run: meson compile -C builddir/ -v
       - name: Test
