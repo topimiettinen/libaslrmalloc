@@ -230,6 +230,7 @@ static void *(*libc_pvalloc)(size_t);
 // allocations. If they hold a small number of large items (as opposed
 // to large number of small items), a small guard may not be enough.
 static unsigned long get_guard_size(size_t size) {
+	(void)size;
 	return PAGE_SIZE;
 }
 
@@ -239,7 +240,7 @@ static unsigned long get_guard_size(size_t size) {
 static void get_random(void *data, size_t bytes) {
 	for (;;) {
 		ssize_t r = getrandom(data, bytes, GRND_RANDOM);
-		if (r == bytes)
+		if (r == (ssize_t)bytes)
 			return;
 	}
 }
@@ -1256,7 +1257,7 @@ static void init_from_profile(const char *prefix) {
 		prefix,
 		program_invocation_short_name
 	);
-	if (r < 0 || r >= sizeof(profile_path))
+	if (r < 0 || r >= (int)sizeof(profile_path))
 		return;
 	/* Flawfinder: ignore */
 	profile_file = open(profile_path, O_RDONLY);
@@ -1268,7 +1269,7 @@ static void init_from_profile(const char *prefix) {
 			     "%s/libaslrmalloc/default.profile",
 			     prefix
 			     );
-		if (r < 0 || r >= sizeof(profile_path))
+		if (r < 0 || r >= (int)sizeof(profile_path))
 			return;
 		/* Flawfinder: ignore */
 		profile_file = open(profile_path, O_RDONLY);
@@ -1337,7 +1338,7 @@ static void init_from_profiles(void) {
 				int r = snprintf(
 					home_config, sizeof(home_config),
 					"%s/.config", home);
-				if (r < 0 || r >= sizeof(home_config))
+				if (r < 0 || r >= (int)sizeof(home_config))
 					return;
 				init_from_profile(home_config);
 			}
@@ -1356,8 +1357,9 @@ static void *temp_calloc(size_t nmemb, size_t size) {
 	static char buf[256];
 	static int bufidx;
 	void *ret = &buf[bufidx];
+	(void)nmemb;
 	bufidx += size;
-	assert(bufidx < sizeof(buf));
+	assert(bufidx < (int)sizeof(buf));
 	return ret;
 }
 
