@@ -39,7 +39,7 @@ aarch64 (64 bit ARM) is also supported: the number of user usable virtual addres
 The library assumes a page size of 4096 bytes. If the kernel uses a different page size (for example aarch64 with 16 KiB or 64 KiB pages), the library falls back to passthrough mode, forwarding all allocations to the C library's implementations.
 
 `libaslrmalloc` has also the following features:
-* drains kernel random bits pool
+* consumes kernel randomness for every page address, with a `getrandom()` syscall per draw on older systems (on Linux 6.11 and glibc 2.41 or newer, the vDSO serves it without a syscall)
 * fragments memory layout, consuming more memory in kernel page tables
 * trashes caches, slowing down the system
 * also buggy
