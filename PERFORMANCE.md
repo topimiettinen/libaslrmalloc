@@ -52,16 +52,16 @@ Five commits removed the operations scaling with the number of live pages:
 ns/op medians from the CI benchmark job (clean `-O0` builds). Values marked \* are within the
 runner-to-runner noise band described below. A dash means the code path was unchanged.
 
-| Benchmark | Hash tables | + Free slab lists | + Multi level tree | + O(1) pool free |
-| --- | ---: | ---: | ---: | ---: |
-| churn-64 | 49400 | 1180 | 887 | 790 |
-| churn-mixed | 38000 | 1980 | 1648 | 1944 \* |
-| usable-size-64 | 54 | - | 27.4 | 29.9 \* |
-| free-scaling-256-pages | 3200 | - | 2571 | 3097 \* |
-| free-scaling-1024-pages | 3600 | - | 2991 | 3109 \* |
-| free-scaling-4096-pages | 4300 | - | 4037 | 3605 |
-| malloc-free-fresh-16 | 31000 | - | 40473 \* | 32676 \* |
-| malloc-free-large-64k | 45000 | - | 51993 \* | 42857 \* |
+| Benchmark | Hash tables | + Free slab lists | + Multi level tree | + O(1) pool free | + O(1) pool alloc |
+| --- | ---: | ---: | ---: | ---: | ---: |
+| churn-64 | 49400 | 1180 | 887 | 790 | 782 \* |
+| churn-mixed | 38000 | 1980 | 1648 | 1944 \* | 2106 \* |
+| usable-size-64 | 54 | - | 27.4 | 29.9 \* | 30.5 \* |
+| free-scaling-256-pages | 3200 | - | 2571 | 3097 \* | 3086 \* |
+| free-scaling-1024-pages | 3600 | - | 2991 | 3109 \* | 3105 \* |
+| free-scaling-4096-pages | 4300 | - | 4037 | 3605 | 3638 \* |
+| malloc-free-fresh-16 | 31000 | - | 40473 \* | 32676 \* | 33684 \* |
+| malloc-free-large-64k | 45000 | - | 51993 \* | 42857 \* | 43719 \* |
 
 Headline changes:
 
@@ -78,9 +78,15 @@ Headline changes:
 | Hash tables | 100% | 113% | 134% |
 | + Multi level tree | 100% | 116% | 157% \* |
 | + O(1) pool free | 100% | 100% | 116% |
+| + O(1) pool alloc | 100% | 101% | 118% |
 
-The residual 16% growth matches the same measurement against the libc baseline, i.e. cache
-and TLB pressure of touching more pages, not algorithmic cost.
+The residual 16-18% growth matches the same measurement against the libc baseline, i.e.
+cache and TLB pressure of touching more pages, not algorithmic cost.
+
+Every delta of the page table entry allocation change is within the runner noise band:
+the benchmarks don't grow the internal pools enough to show the removal of the pool page
+scan. Its improvement is structural, page table entry allocation is bounded instead of
+scanning the pool pages, which matters when the pools hold many pages.
 
 ## Design trade
 
