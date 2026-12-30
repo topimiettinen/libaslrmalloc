@@ -191,6 +191,30 @@ Size    Count
 2048    1234
 4096    2423
 ```
+## Comparison
+
+The features of `libaslrmalloc` compared with hardened and non-hardened allocators, based on the documentation of each project:
+
+| Allocator | Design goal | Allocation randomization | Guard pages | Metadata | Overflow detection | Use-after-free protection | Freed memory |
+| --- | --- | --- | --- | --- | --- | --- | --- |
+| **libaslrmalloc** | maximal ASLR | per allocation, nearly the whole user address space | every page, 2 MiB around large | out-of-band page tables | canaries (optional) | immediate unmapping, reuse needs a new random draw, write-after-free check (optional) | junk fill |
+| [hardened_malloc](https://github.com/GrapheneOS/hardened_malloc) | hardening | random region bases and slot selection | between slabs and around metadata | out-of-band, randomized location | slab canaries | quarantine | zeroed |
+| [PartitionAlloc](https://chromium.googlesource.com/chromium/src/+/HEAD/base/allocator/partition_allocator/PartitionAlloc.md) | hardening (Chromium) | – | around partitions and direct mappings | out-of-line region, encoded freelist pointers | – | quarantine with [BackupRefPtr](https://chromium.googlesource.com/chromium/src/+/HEAD/base/memory/raw_ptr.md) | poisoned while quarantined |
+| [Scudo](https://llvm.org/docs/ScudoHardenedAllocator.html) | hardening (Android) | randomized block placement | around secondary allocations | in-band chunk header, checksummed | – | quarantine (off by default) | optional zero or pattern fill |
+| [OpenBSD malloc](https://man.openbsd.org/malloc) | hardening | – | after page sized and larger allocations | external page info | canaries | delayed reuse, immediate with U | junk fill |
+| [musl malloc (mallocng)](https://github.com/richfelker/mallocng-draft) | hardening, small code | kernel mmap ASLR, offset cycling in slots | metadata areas only | mostly out-of-band | zero byte check at realloc/free | stale frees trapped, slot offset cycling | – |
+| [glibc malloc](https://man7.org/linux/man-pages/man3/malloc.3.html) | general purpose | heap base ASLR | – | in-band chunk headers | – | – | optional `MALLOC_PERTURB_` |
+| [jemalloc](https://github.com/jemalloc/jemalloc) | performance, fragmentation | – | – | out-of-band extent records | – | – | optional junk fill or zeroing |
+| [tcmalloc](https://google.github.io/tcmalloc/) | performance | – | sampled allocations only ([GWP-ASan](https://google.github.io/tcmalloc/gwp-asan.html)) | central page map | – | – | – |
+| [mimalloc](https://github.com/microsoft/mimalloc) | performance | random free list order and blocks (secure mode) | metadata (secure mode, pages with `MI_SECURE_FULL`) | separate metadata area, free lists in-band (encoded in secure mode) | – | – | – |
+
+Notes:
+
+* The table simplifies: most features are build or runtime options rather than always-on defaults. hardened_malloc enables most of its features by default, Scudo's quarantine is off by default, mimalloc's secure mode is a separate build (`-DMI_SECURE=ON`) and tcmalloc's guard pages protect only a small sampled subset of allocations.
+* The Metadata column describes the primary bookkeeping; most allocators additionally store free list pointers inside freed objects.
+* The hardened allocators focus on preventing exploitation of heap errors. libaslrmalloc instead maximizes the entropy of allocation addresses and doesn't try to prevent exploitation otherwise.
+* Performance is not directly comparable: libaslrmalloc deliberately trades performance and memory usage for ASLR, see [PERFORMANCE.md](PERFORMANCE.md).
+
 ## Performance
 The costs of `malloc()`, `free()` and `malloc_usable_size()` don't grow with the number of live pages: `malloc()` finds a page with a free slab from per size class lists, `free()` and `malloc_usable_size()` find the page of a pointer with a few multi level page table lookups and freeing the page table entries is constant time. The benchmark methodology and measurements are documented in [PERFORMANCE.md](PERFORMANCE.md).
 
