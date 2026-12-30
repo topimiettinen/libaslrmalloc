@@ -33,6 +33,19 @@
 - The slab slot index scramble could be solved from a single observed
   allocation, contradicting the documented goal: replaced with a keyed
   permutation.
+- On x86_64, the user usable virtual address space bit count was
+  derived from the physical address bits reported by CPUID: on
+  processors with more than 48 physical address bits, the address
+  randomization mask exceeded the user space limit, breaking
+  startup on 4 level paging kernels and crashing the AddressSanitizer
+  instrumented fuzz target on 5 level paging kernels. The user
+  address space size is now probed with mmap() like on aarch64,
+  giving 47 bits on 4 level paging kernels and 56 bits on 5 level
+  paging kernels, capped at 47 when compiled with AddressSanitizer,
+  whose shadow covers only the 48 bit layout. With AddressSanitizer,
+  mappings also stay above the shadow gap in the middle of the
+  address space, calculated from the probed address space size
+  on aarch64, where the gap location varies.
 
 ### Other changes
 

@@ -42,9 +42,6 @@
 // For secure_getenv()
 #define _GNU_SOURCE
 #include <assert.h>
-#if defined(__x86_64__)
-#include <cpuid.h>
-#endif
 #include <dlfcn.h>
 #include <errno.h>
 #include <fcntl.h>
@@ -83,8 +80,43 @@
 
 // Avoid addresses within ±32MB of stack
 #define STACK_ZONE (32 * 1024 * 1024)
-// Avoid addresses in lowest 1MB
+// AddressSanitizer detection: GCC defines __SANITIZE_ADDRESS__,
+// Clang __has_feature(address_sanitizer)
+#if defined(__SANITIZE_ADDRESS__) || \
+    (defined(__has_feature) && __has_feature(address_sanitizer))
+#define ADDRESS_SANITIZER 1
+#else
+#define ADDRESS_SANITIZER 0
+#endif
+/*
+  Avoid addresses in lowest 1MB. When compiled with
+  AddressSanitizer, avoid also the rest of the low memory range
+  and the shadow gap in the middle of the user address space,
+  whose shadow is unmapped by design, since instrumented
+  accesses to mappings there would crash: keep the mappings in
+  the high memory range the shadow covers, with a 2 GiB margin
+  below its start.
+
+  On x86_64, the shadow covers only the 48 bit address space
+  layout: the high memory range starts at a fixed address and
+  the bit count is capped in init().
+
+  On aarch64, the shadow offset is 0x1000000000 and the shadow
+  scales with the address space size: the high memory range
+  starts at 1/8 of the user address space plus the shadow
+  offset, calculated from the probed bit count at runtime, and
+  the bit count needs no capping.
+*/
+#if ADDRESS_SANITIZER && defined(__x86_64__)
+#define LOW_ZONE 0x1000ffff8000UL
+#define MAX_USER_VA_BITS 47
+#elif ADDRESS_SANITIZER && defined(__aarch64__)
+#define ASAN_SHADOW_OFFSET 0x1000000000UL
+#define LOW_ZONE ((1UL << (malloc_user_va_space_bits - 3)) + \
+		  ASAN_SHADOW_OFFSET + 0x80000000UL)
+#else
 #define LOW_ZONE (1 * 1024 * 1024)
+#endif
 
 #define MIN_ALLOC_BITS 4
 #define MIN_ALLOC_SIZE (1 << MIN_ALLOC_BITS)
@@ -1472,24 +1504,19 @@ static void *temp_calloc(size_t nmemb, size_t size) {
 	return ret;
 }
 
-#if defined(__aarch64__)
+#if defined(__x86_64__) || defined(__aarch64__)
 /*
-  Probe the number of user usable virtual address bits. aarch64
-  has no CPUID equivalent instruction available to user space,
-  so ask the kernel: try to map the highest pages below each
-  power of two, starting from 52 bits (the aarch64 maximum) and
-  going downwards. The first accepted address reveals the size of
-  the user address space. Unlike on x86_64, all of the bits are
-  available to user space.
-
-  Not compiled on x86_64 and thus not covered by the x86_64
-  coverage builds.
+  Probe the number of user usable virtual address bits, which
+  is a property of the kernel paging mode, not of the CPU: try
+  to map the highest pages below each power of two, starting
+  from the architecture maximum and going downwards. The first
+  accepted address reveals the size of the user address space.
 */
-/* LCOV_EXCL_START */
-static int probe_user_va_space_bits(void) {
-	for (unsigned int bits = 52; bits >= 33; bits--) {
-		// Two pages below the limit: with 52 bit LPA2 the
-		// highest page is reserved for the kernel
+static int probe_user_va_space_bits(unsigned int max_bits) {
+	for (unsigned int bits = max_bits; bits >= 33; bits--) {
+		// Two pages below the limit: with 52 bit LPA2 and 56
+		// bit 5 level paging the highest page is reserved
+		// for the kernel
 		void *addr = (void *)((1UL << bits) - 2 * PAGE_SIZE);
 		void *ret = mmap(addr, PAGE_SIZE, PROT_NONE,
 				 MAP_ANONYMOUS | MAP_PRIVATE |
@@ -1510,8 +1537,7 @@ static int probe_user_va_space_bits(void) {
 	// Conservative fallback
 	return 35;
 }
-/* LCOV_EXCL_STOP */
-#endif // __aarch64__
+#endif // __x86_64__ || __aarch64__
 
 /*
   Initialization of the global state.
@@ -1603,32 +1629,27 @@ static __attribute__((constructor)) void init(void) {
 	/*
 	  Calculate a mask for requesting random addresses so that the
 	  kernel should accept them. This needs the number of user
-	  usable virtual address bits, which depends on the
-	  architecture:
+	  usable virtual address bits, which is a property of the
+	  kernel paging mode: 47 bits with 4 level paging and 56 bits
+	  with 5 level paging on x86_64, and up to 52 bits with LPA2
+	  on aarch64. The kernel is probed with mmap() on both.
 
-	  - x86_64: CPUID leaf 0x80000008 reports the number of
-	    physical address bits. There are lots of different values
-	    from 36 to 57 (https://en.wikipedia.org/wiki/X86). The
-	    topmost bit is reserved for kernel space.
-
-	  - aarch64: user space has no CPUID equivalent, so the kernel
-	    is probed with mmap(). All of the probed bits are
-	    available to user space.
-
-	  - Other 64 bit architectures get a conservative value.
+	  Other 64 bit architectures get a conservative value.
 	*/
 	malloc_user_va_space_bits = 36;
 #if defined(__x86_64__)
-	unsigned int eax, unused;
-	int r = __get_cpuid(0x80000008, &eax, &unused, &unused, &unused);
-	if (r == 1)
-		malloc_user_va_space_bits = ((eax >> 8) & 0xff);
-	// The topmost bit is reserved for kernel space
-	malloc_user_va_space_bits--;
+	malloc_user_va_space_bits = probe_user_va_space_bits(56);
+#if ADDRESS_SANITIZER
+	/*
+	  The AddressSanitizer shadow covers only the 48 bit
+	  address space layout: cap to the 4 level paging limit,
+	  also on 5 level paging kernels.
+	*/
+	if (malloc_user_va_space_bits > MAX_USER_VA_BITS)
+		malloc_user_va_space_bits = MAX_USER_VA_BITS;
+#endif
 #elif defined(__aarch64__)
-	// No decrement: all of the probed bits are available to
-	// user space
-	malloc_user_va_space_bits = probe_user_va_space_bits();
+	malloc_user_va_space_bits = probe_user_va_space_bits(52);
 #else
 	// Conservative value for other 64 bit architectures
 	malloc_user_va_space_bits--;
