@@ -81,10 +81,19 @@
 // Avoid addresses within ±32MB of stack
 #define STACK_ZONE (32 * 1024 * 1024)
 // AddressSanitizer detection: GCC defines __SANITIZE_ADDRESS__,
-// Clang __has_feature(address_sanitizer)
-#if defined(__SANITIZE_ADDRESS__) || \
-    (defined(__has_feature) && __has_feature(address_sanitizer))
+// Clang __has_feature(address_sanitizer). The __has_feature()
+// check must be nested inside defined(__has_feature): older GCC
+// (before 14) doesn't support __has_feature and fails with
+// "missing binary operator" even when the defined() guard on the
+// same line is false.
+#if defined(__SANITIZE_ADDRESS__)
 #define ADDRESS_SANITIZER 1
+#elif defined(__has_feature)
+#if __has_feature(address_sanitizer)
+#define ADDRESS_SANITIZER 1
+#else
+#define ADDRESS_SANITIZER 0
+#endif
 #else
 #define ADDRESS_SANITIZER 0
 #endif
