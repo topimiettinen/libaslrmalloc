@@ -8,9 +8,15 @@
 # Dependabot updates the digest when the image is rebuilt. The
 # amd64 platform is selected for the amd64-only runners, so that
 # rebuilds of the arm64 child image don't open pull requests.
+# Only the files needed to build the fuzz target are copied:
+# meson setup parses all the targets in meson.build, which
+# reference libaslrmalloc.c, libaslrmallocrun.c, tests/fuzz.c and
+# tests/perf.c.
 FROM --platform=linux/amd64 gcr.io/oss-fuzz-base/base-builder:latest@sha256:1adb339640ec21628528c1c83cb714059762cc8e678415aa6b0e8f2129b66501
 RUN apt-get update && apt-get install -y --no-install-recommends \
     meson ninja-build
-COPY . $SRC/libaslrmalloc
+COPY meson.build meson_options.txt libaslrmalloc.c libaslrmallocrun.c \
+    $SRC/libaslrmalloc/
+COPY tests/fuzz.c tests/perf.c $SRC/libaslrmalloc/tests/
 WORKDIR $SRC/libaslrmalloc
 COPY .clusterfuzzlite/build.sh $SRC/
