@@ -1,3 +1,9 @@
+libaslrmalloc (1.0.0~rc2-1) experimental; urgency=medium
+
+  * New upstream prerelease 1.0-rc2
+
+ -- Topi Miettinen <toiwoton@gmail.com>  Fri, 01 Jan 2027 12:42:59 +0200
+
 libaslrmalloc (1-1) experimental; urgency=medium
 
   * First upstream version

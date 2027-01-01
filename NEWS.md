@@ -1,7 +1,7 @@
 <!-- Co-Developed: Vibe + GLM (Mistral AI) -->
 # Release notes
 
-## Version 1.0.0-rc2 (unreleased)
+## Version 1.0-rc2 (2027-01-01)
 
 ### Performance
 

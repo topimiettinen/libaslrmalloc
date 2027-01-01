@@ -1,15 +1,11 @@
-%global commit d35d7fb8d31475f6c68f7ea7c3dfa60066eacb8d
-%global commitdate 20261227
-%global shortcommit %(c=%{commit}; echo ${c:0:7})
-
 Name:           libaslrmalloc
-Version:        1.0.0~alpha
-Release:        0.1.%{commitdate}git%{shortcommit}%{?dist}
+Version:        1.0.0~rc2
+Release:        1%{?dist}
 Summary:        Malloc replacement library for maximum ASLR
 
 License:        LGPL-2.1-or-later OR BSD-3-Clause
 URL:            https://github.com/topimiettinen/libaslrmalloc
-Source0:        %{url}/archive/%{commit}.tar.gz
+Source0:        %{url}/archive/refs/tags/v1.0-rc2.tar.gz
 
 BuildRequires:  meson >= 0.52.1
 BuildRequires:  gcc
@@ -23,7 +19,7 @@ randomization (ASLR).
 
 
 %prep
-%autosetup -n %{name}-%{commit}
+%autosetup -n %{name}-1.0-rc2
 
 
 %build
@@ -49,6 +45,9 @@ randomization (ASLR).
 
 
 %changelog
+* Fri Jan 01 2027 Topi Miettinen <toiwoton@gmail.com> - 1.0.0~rc2-1
+- Update to 1.0-rc2 and build from the release tag tarball
+
 * Sun Dec 27 2026 Topi Miettinen <toiwoton@gmail.com> - 1.0.0~alpha-0.1.20261227gitd35d7fb
 - Update to current master: multi level page tables and constant time
   page table entry freeing

@@ -2,7 +2,7 @@
 
 project('libaslrmalloc',
   'c',
-  version: '1.0.0-alpha',
+  version: '1.0.0-rc2',
   meson_version: '>=0.56.0',
   license: ['LGPL-2.1-or-later', 'BSD-3-Clause'],
 )
