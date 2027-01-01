@@ -5,12 +5,14 @@ on:
     branches: [ master ]
     paths:
       - 'meson.build'
+      - 'meson_options.txt'
       - '.github/workflows/**'
       - '**.c'
   push:
     branches: [ master ]
     paths:
       - 'meson.build'
+      - 'meson_options.txt'
       - '.github/workflows/**'
       - '**.c'
 

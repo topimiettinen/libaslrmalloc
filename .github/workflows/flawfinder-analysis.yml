@@ -10,6 +10,7 @@ on:
     branches: [ master ]
     paths:
       - 'meson.build'
+      - 'meson_options.txt'
       - '.github/workflows/**'
       - '**.c'
   pull_request:
@@ -17,6 +18,7 @@ on:
     branches: [ master ]
     paths:
       - 'meson.build'
+      - 'meson_options.txt'
       - '.github/workflows/**'
       - '**.c'
   schedule:

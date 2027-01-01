@@ -3,8 +3,20 @@ name: Fuzzing
 on:
   push:
     branches: [ master ]
+    paths:
+      - 'meson.build'
+      - 'meson_options.txt'
+      - '.github/workflows/**'
+      - '.clusterfuzzlite/**'
+      - '**.c'
   pull_request:
     branches: [ master ]
+    paths:
+      - 'meson.build'
+      - 'meson_options.txt'
+      - '.github/workflows/**'
+      - '.clusterfuzzlite/**'
+      - '**.c'
   schedule:
     - cron: '30 4 * * *'
 

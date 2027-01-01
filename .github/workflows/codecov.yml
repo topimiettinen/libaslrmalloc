@@ -4,8 +4,18 @@ on:
   push:
     branches:
       - master
+    paths:
+      - 'meson.build'
+      - 'meson_options.txt'
+      - '.github/workflows/**'
+      - '**.c'
   pull_request:
-      types: [opened, synchronize, reopened]
+    types: [opened, synchronize, reopened]
+    paths:
+      - 'meson.build'
+      - 'meson_options.txt'
+      - '.github/workflows/**'
+      - '**.c'
 name: Codecov
 permissions:
   contents: read
