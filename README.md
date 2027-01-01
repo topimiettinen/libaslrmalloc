@@ -46,11 +46,11 @@ The library assumes a page size of 4096 bytes. If the kernel uses a different pa
 
 Reading the [design document](/DESIGN.md) may present more complete view.
 
-[![SPDX-License-Identifier: LGPL-2.1-or-later](https://img.shields.io/static/v1?label=SPDX-License-Identifier&message=LGPL-2.1-or-later&color=blue&logo=open-source-initiative&logoColor=white&logoWidth=10&style=flat-square)](LICENSES/LGPL-2.1-or-later.txt)
-[![SPDX-License-Identifier: BSD-3-Clause](https://img.shields.io/static/v1?label=SPDX-License-Identifier&message=BSD-3-Clause&color=blue&logo=open-source-initiative&logoColor=white&logoWidth=10&style=flat-square)](LICENSES/BSD-3-Clause.txt)
+[![SPDX-License-Identifier: LGPL-2.1-or-later](https://img.shields.io/static/v1?label=SPDX-License-Identifier&message=LGPL-2.1-or-later&color=blue&logo=open-source-initiative&logoColor=white&logoWidth=10&style=flat-square)](LICENSE-LGPL-2.1-or-later.txt)
+[![SPDX-License-Identifier: BSD-3-Clause](https://img.shields.io/static/v1?label=SPDX-License-Identifier&message=BSD-3-Clause&color=blue&logo=open-source-initiative&logoColor=white&logoWidth=10&style=flat-square)](LICENSE-BSD-3-Clause.txt)
 
-`libaslrmalloc` is licensed with either [LGPL 2.1 (or later)](LICENSES/LGPL-2.1-or-later.txt) or [BSD 3-clause](LICENSES/BSD-3-Clause.txt) licenses.
-Directory LICENCES contains the license texts.
+`libaslrmalloc` is licensed with either [LGPL 2.1 (or later)](LICENSE-LGPL-2.1-or-later.txt) or [BSD 3-clause](LICENSE-BSD-3-Clause.txt) licenses.
+The top-level LICENSE-* files contain the license texts.
 SPDX License Identifiers can be found in source files.
 
 ## Build
