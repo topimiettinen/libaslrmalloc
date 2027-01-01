@@ -132,10 +132,23 @@ if program is a symlink to firejail created by firecfg.
 - `LIBASLRMALLOC_STRICT_POSIX_MEMALIGN_ERRNO`: Boolean: `posix_memalign()` will restore the old errno in case of an error.
 - `LIBASLRMALLOC_CANARY`: Boolean: Detect buffer overflows with per-slab canaries (default: enabled).
 - `LIBASLRMALLOC_WAF_CHECK`: Boolean: Detect writes after `free()` (default: enabled).
+- `LIBASLRMALLOC_HUGEPAGES`: Huge-page policy (default: `off`), as described below.
 
 The value of boolean variables should be one of `1`, `y`, `yes` or
 `true` for enabling a feature, or `0`, `n`, `no` or `false` to disable
 it.
+
+`LIBASLRMALLOC_HUGEPAGES` accepts `off` (`0`), `thp` (`1`), `2m` (`2` or
+`2097152`), and `1g` (`1073741824`). `thp` advises the kernel to use 2 MiB
+transparent huge pages with `MADV_HUGEPAGE`; `2m` and `1g` request explicit
+HugeTLB pages of those sizes. Explicit HugeTLB requires an administrator
+configured reserved pool and is not guaranteed to be available.
+
+Huge-page handling is limited to large allocations whose requested size is an
+exact multiple of the selected page size. Other allocations, internal metadata,
+and allocations for which HugeTLB fails use the normal mapping path. Explicit
+HugeTLB data mappings have separate normal-page guards and are unmapped
+separately on `free()`. The default `off` mode preserves the existing behavior.
 
 Environment variables aren't used if secure execution is required (e.g. SUID programs).
 
@@ -158,6 +171,7 @@ fill_junk=X
 stats=y
 strict_malloc0=yes
 strict_posix_memalign_errno=true
+hugepages=2m
 ```
 
 or
@@ -174,7 +188,7 @@ $ cat /proc/sys/kernel/randomize_va_space
 0
 ```
 Left: `vi` uses glibc `malloc()`, which typically uses heap only.
-Right: `libaslrmalloc` has randomized the memory allocations over the address space and there's no heap. 
+Right: `libaslrmalloc` has randomized the memory allocations over the address space and there's no heap.
 ![image](https://user-images.githubusercontent.com/18518033/136421943-0bc63685-17b4-42af-8ae1-73618bbafd2a.png)
 
 Show statistics on slab use in TSV format:
@@ -219,7 +233,7 @@ Notes:
 The costs of `malloc()`, `free()` and `malloc_usable_size()` don't grow with the number of live pages: `malloc()` finds a page with a free slab from per size class lists, `free()` and `malloc_usable_size()` find the page of a pointer with a few multi level page table lookups and freeing the page table entries is constant time. The benchmark methodology and measurements are documented in [PERFORMANCE.md](PERFORMANCE.md).
 
 - Performance is enough to run entire system with `/etc/ld.so.preload` forcing `libaslrmalloc` everywhere, with some patience.
-- System services seem to run completely fine. They aren't usually performance critical and they may use memory allocations very sparingly. 
+- System services seem to run completely fine. They aren't usually performance critical and they may use memory allocations very sparingly.
 - For desktop apps, in some cases there's only a small noticeable (less than few seconds) delay on startup, but after that the programs run normally.
 - With some programs there are also small pauses or slowness during execution.
 - Thunderbird doesn't start.

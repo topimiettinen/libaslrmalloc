@@ -69,6 +69,18 @@
 #define PMD_BITS 21
 #define PMD_SIZE (1 << PMD_BITS)
 #define PMD_MASK (~(PMD_SIZE - 1))
+#define HUGE_2MB_SIZE (2UL * 1024 * 1024)
+#define HUGE_1GB_SIZE (1024UL * 1024 * 1024)
+
+#ifndef MAP_HUGE_SHIFT
+#define MAP_HUGE_SHIFT 26
+#endif
+#ifndef MAP_HUGE_2MB
+#define MAP_HUGE_2MB (21UL << MAP_HUGE_SHIFT)
+#endif
+#ifndef MAP_HUGE_1GB
+#define MAP_HUGE_1GB (30UL << MAP_HUGE_SHIFT)
+#endif
 
 // TODO assumes 64 bit longs
 #define ULONG_BITS 6
@@ -160,6 +172,7 @@ struct small_pagelist {
 struct large_pagelist {
 	void *page;
 	size_t size;
+	size_t hugepage_size;
 };
 
 /*
@@ -214,6 +227,13 @@ static unsigned long malloc_random_address_mask;
 static int malloc_getrandom_bytes;
 static int malloc_user_va_space_bits;
 
+enum hugepage_mode {
+	HUGEPAGES_OFF,
+	HUGEPAGES_THP,
+	HUGEPAGES_2MB,
+	HUGEPAGES_1GB
+};
+
 // Runtime options
 static bool malloc_debug;
 static bool malloc_debug_stats;
@@ -223,6 +243,7 @@ static bool malloc_waf_check = true;
 static bool malloc_passthrough;
 static bool malloc_strict_malloc0;
 static bool malloc_strict_posix_memalign_errno;
+static enum hugepage_mode malloc_hugepages;
 
 static void *(*libc_malloc)(size_t);
 static size_t (*libc_malloc_usable_size)(void *);
@@ -315,21 +336,45 @@ static unsigned int randomize_int(unsigned int start, unsigned int end) {
 	return start + randomizer % (end - start + 1);
 }
 
-// TODO: possibly use MAP_HUGETLB | MAP_HUGE_2MB in case the alignment
-// is already that high
+static size_t get_hugepage_size(enum hugepage_mode mode, size_t size) {
+	size_t page_size;
+
+	switch (mode) {
+	case HUGEPAGES_THP:
+	case HUGEPAGES_2MB:
+		page_size = HUGE_2MB_SIZE;
+		break;
+	case HUGEPAGES_1GB:
+		page_size = HUGE_1GB_SIZE;
+		break;
+	default:
+		return 0;
+	}
+	if (size == 0 || size % page_size != 0)
+		return 0;
+	return page_size;
+}
+
 /*
   map pages at a random address, possibly aligned more strictly.
   MAP_FIXED_NOREPLACE is used to avoid already existing mappings. If
   that happens (errno == EEXIST), retry,
 */
-static void *mmap_random(size_t size, unsigned long extra_mask) {
+static void *mmap_random(size_t size, unsigned long extra_mask,
+			 size_t hugepage_size, bool use_thp,
+			 size_t *actual_hugepage_size) {
 	unsigned long stack = (unsigned long)__builtin_frame_address(0);
+	if (actual_hugepage_size)
+		*actual_hugepage_size = 0;
 	for (;;) {
 		unsigned long addr;
 		get_random(&addr, malloc_getrandom_bytes);
 
 		addr <<= PAGE_BITS;
-		addr &= malloc_random_address_mask & extra_mask;
+		unsigned long address_mask = malloc_random_address_mask & extra_mask;
+		if (hugepage_size)
+			address_mask &= ~(hugepage_size - 1);
+		addr &= address_mask;
 
 		unsigned long lower_guard, upper_guard;
 		get_guard_sizes(addr, size, &lower_guard, &upper_guard);
@@ -345,11 +390,55 @@ static void *mmap_random(size_t size, unsigned long extra_mask) {
 		    addr - lower_guard < LOW_ZONE)
 			continue;
 
+		int flags = MAP_ANONYMOUS | MAP_FIXED_NOREPLACE | MAP_PRIVATE;
+		if (hugepage_size && !use_thp) {
+			int huge_flags = hugepage_size == HUGE_1GB_SIZE ?
+				MAP_HUGE_1GB : MAP_HUGE_2MB;
+			void *data = mmap((void *)addr, size,
+					  PROT_READ | PROT_WRITE,
+					  flags | MAP_HUGETLB | huge_flags, -1, 0);
+			if (data == MAP_FAILED) {
+				hugepage_size = 0;
+				continue;
+			}
+
+			void *lower = mmap((void *)(addr - lower_guard), lower_guard,
+					   PROT_NONE, flags, -1, 0);
+			if (lower == MAP_FAILED) {
+				if (munmap(data, size) < 0) {
+					perror("munmap hugepage data");
+					abort();
+				}
+				hugepage_size = 0;
+				continue;
+			}
+
+			void *upper = mmap((void *)(addr + size), upper_guard,
+					   PROT_NONE, flags, -1, 0);
+			if (upper == MAP_FAILED) {
+				if (munmap(lower, lower_guard) < 0) {
+					perror("munmap lower guard");
+					abort();
+				}
+				if (munmap(data, size) < 0) {
+					perror("munmap hugepage data");
+					abort();
+				}
+				hugepage_size = 0;
+				continue;
+			}
+
+			if (actual_hugepage_size)
+				*actual_hugepage_size = hugepage_size;
+			DPRINTF("returning %p, guards at %lx+%lu, %lx+%lu\n", data,
+				addr - lower_guard, lower_guard, addr + size,
+				upper_guard);
+			return data;
+		}
+
 		void *ret = mmap((void *)(addr - lower_guard),
 				 size + lower_guard + upper_guard,
-				 PROT_READ | PROT_WRITE,
-				 MAP_ANONYMOUS | MAP_FIXED_NOREPLACE | MAP_PRIVATE,
-				 -1, 0);
+				 PROT_READ | PROT_WRITE, flags, -1, 0);
 		if (ret == MAP_FAILED) {
 			/*
 			  Sadly mmap() can return ENOMEM in case the
@@ -380,6 +469,10 @@ static void *mmap_random(size_t size, unsigned long extra_mask) {
 		}
 
 		ret = (void *)((unsigned long)ret + lower_guard);
+#ifdef MADV_HUGEPAGE
+		if (hugepage_size && use_thp && madvise(ret, size, MADV_HUGEPAGE) < 0)
+			DPRINTF("madvise: %m");
+#endif
 		DPRINTF("returning %p, guards at %lx+%lu, %lx+%lu\n", ret,
 			lower_guard_addr, lower_guard, higher_guard_addr,
 			upper_guard);
@@ -1021,7 +1114,7 @@ static struct small_pagelist *pagetable_new(struct small_pagelist **pagetable,
 		}
 
 		// No free entries found, let's allocate a new page.
-		void *page = mmap_random(PAGE_SIZE, -1);
+		void *page = mmap_random(PAGE_SIZE, -1, 0, false, NULL);
 		if (page == MAP_FAILED)
 			goto oom;
 
@@ -1393,6 +1486,30 @@ static void check_env(const char *name, bool *ret) {
 		is_yes(value, ret);
 }
 
+static bool parse_hugepages(const char *str, enum hugepage_mode *mode) {
+	if (strcmp(str, "off") == 0 || strcmp(str, "0") == 0)
+		*mode = HUGEPAGES_OFF;
+	else if (strcmp(str, "thp") == 0 || strcmp(str, "1") == 0)
+		*mode = HUGEPAGES_THP;
+	else if (strcmp(str, "2m") == 0 || strcmp(str, "2M") == 0 ||
+		 strcmp(str, "2") == 0 || strcmp(str, "2097152") == 0)
+		*mode = HUGEPAGES_2MB;
+	else if (strcmp(str, "1g") == 0 || strcmp(str, "1G") == 0 ||
+		 strcmp(str, "1073741824") == 0)
+		*mode = HUGEPAGES_1GB;
+	else
+		return false;
+	return true;
+}
+
+static void check_hugepages(const char *value) {
+	enum hugepage_mode mode;
+	if (parse_hugepages(value, &mode))
+		malloc_hugepages = mode;
+	else
+		DPRINTF("ignoring invalid hugepages value\n");
+}
+
 static void init_from_profile(const char *prefix) {
 	int r;
 	/* Flawfinder: ignore */
@@ -1452,6 +1569,8 @@ static void init_from_profile(const char *prefix) {
 				  &malloc_strict_posix_memalign_errno);
 		else CHECK_OPTION(line, "canary=", &malloc_canary);
 		else CHECK_OPTION(line, "waf_check=", &malloc_waf_check);
+		else if (strncmp(line, "hugepages=", sizeof("hugepages=") - 1) == 0)
+			check_hugepages(line + sizeof("hugepages=") - 1);
 		else if (strncmp(line, "fill_junk=", sizeof("fill_junk=") - 1) == 0)
 			malloc_fill_junk = line[sizeof("fill_junk=") - 1];
 
@@ -1577,6 +1696,10 @@ static __attribute__((constructor)) void init(void) {
 	check_env("LIBASLRMALLOC_CANARY", &malloc_canary);
 	check_env("LIBASLRMALLOC_WAF_CHECK", &malloc_waf_check);
 
+	char *hugepages = secure_getenv("LIBASLRMALLOC_HUGEPAGES");
+	if (hugepages)
+		check_hugepages(hugepages);
+
 	char *junk = secure_getenv("LIBASLRMALLOC_FILL_JUNK");
 	if (junk)
 		malloc_fill_junk = *junk;
@@ -1683,7 +1806,7 @@ static __attribute__((constructor)) void init(void) {
 	  so this is OK (unless the global state should be freed in
 	  the rare case of all allocations get freed).
 	*/
-	void *pagetables = mmap_random(PAGE_SIZE, -1);
+	void *pagetables = mmap_random(PAGE_SIZE, -1, 0, false, NULL);
 	if (pagetables == MAP_FAILED)
 		abort();
 
@@ -1800,12 +1923,16 @@ static void *aligned_malloc(size_t size, size_t alignment) {
 				sizeof(struct small_pagelist));
 		if (!new)
 			goto oom;
-		void *page = mmap_random(real_size, extra_mask);
+		size_t hugepage_size = get_hugepage_size(malloc_hugepages, size);
+		bool use_thp = hugepage_size && malloc_hugepages == HUGEPAGES_THP;
+		void *page = mmap_random(real_size, extra_mask, hugepage_size, use_thp,
+					 &hugepage_size);
 		if (page == MAP_FAILED)
 			goto oom;
 
 		new->page = page;
 		new->size = size;
+		new->hugepage_size = hugepage_size;
 
 		// Insert in the multi level page table
 		middle_table_insert(&state->all_pages, new, page,
@@ -1927,7 +2054,7 @@ static void *aligned_malloc(size_t size, size_t alignment) {
 			if (!new)
 				goto oom;
 
-			void *page = mmap_random(PAGE_SIZE, extra_mask);
+			void *page = mmap_random(PAGE_SIZE, extra_mask, 0, false, NULL);
 			if (page == MAP_FAILED)
 				goto oom;
 
@@ -2185,12 +2312,33 @@ void free(void *ptr) {
 				&lower_guard, &upper_guard);
 		DPRINTF("unmap large %p +%lu + guards %lu+%lu\n", p->page,
 			p->size, lower_guard, upper_guard);
-		int r = munmap(
-			(void *)((unsigned long)p->page - lower_guard),
-			real_size + lower_guard + upper_guard);
-		if (r < 0) {
-			perror("munmap");
-			abort();
+		int r;
+		if (p->hugepage_size) {
+			r = munmap(p->page, real_size);
+			if (r < 0) {
+				perror("munmap hugepage data");
+				abort();
+			}
+			r = munmap((void *)((unsigned long)p->page - lower_guard),
+				   lower_guard);
+			if (r < 0) {
+				perror("munmap lower guard");
+				abort();
+			}
+			r = munmap((void *)((unsigned long)p->page + real_size),
+				   upper_guard);
+			if (r < 0) {
+				perror("munmap upper guard");
+				abort();
+			}
+		} else {
+			r = munmap(
+				(void *)((unsigned long)p->page - lower_guard),
+				real_size + lower_guard + upper_guard);
+			if (r < 0) {
+				perror("munmap");
+				abort();
+			}
 		}
 
 		// Remove from the multi level page table
@@ -2439,6 +2587,7 @@ static void middle_table_test(void) {
 	assert(entries[0]);
 	((struct large_pagelist *)entries[0])->page = (void *)addr[0];
 	((struct large_pagelist *)entries[0])->size = PAGE_SIZE;
+	((struct large_pagelist *)entries[0])->hugepage_size = 0;
 	middle_table_insert(&state->all_pages, entries[0],
 			    (void *)addr[0], malloc_user_va_space_bits,
 			    MIDDLE_PAGE_TYPE_LARGE);
@@ -2535,10 +2684,58 @@ static void scramble_test(void) {
 		}
 	}
 }
+
+static void hugepage_options_test(void) {
+	enum hugepage_mode mode;
+
+	assert(parse_hugepages("off", &mode) && mode == HUGEPAGES_OFF);
+	assert(parse_hugepages("0", &mode) && mode == HUGEPAGES_OFF);
+	assert(parse_hugepages("thp", &mode) && mode == HUGEPAGES_THP);
+	assert(parse_hugepages("1", &mode) && mode == HUGEPAGES_THP);
+	assert(parse_hugepages("2m", &mode) && mode == HUGEPAGES_2MB);
+	assert(parse_hugepages("2", &mode) && mode == HUGEPAGES_2MB);
+	assert(parse_hugepages("2097152", &mode) && mode == HUGEPAGES_2MB);
+	assert(parse_hugepages("1g", &mode) && mode == HUGEPAGES_1GB);
+	assert(parse_hugepages("1073741824", &mode) && mode == HUGEPAGES_1GB);
+	assert(!parse_hugepages("invalid", &mode));
+	assert(get_hugepage_size(HUGEPAGES_OFF, HUGE_2MB_SIZE) == 0);
+	assert(get_hugepage_size(HUGEPAGES_THP, HUGE_2MB_SIZE) ==
+	       HUGE_2MB_SIZE);
+	assert(get_hugepage_size(HUGEPAGES_2MB, HUGE_2MB_SIZE) ==
+	       HUGE_2MB_SIZE);
+	assert(get_hugepage_size(HUGEPAGES_2MB, HUGE_2MB_SIZE + PAGE_SIZE) == 0);
+	assert(get_hugepage_size(HUGEPAGES_1GB, HUGE_1GB_SIZE) ==
+	       HUGE_1GB_SIZE);
+	assert(get_hugepage_size(HUGEPAGES_1GB, HUGE_2MB_SIZE) == 0);
+}
+
+static void hugepage_allocation_test(void) {
+	size_t requested_size = malloc_hugepages == HUGEPAGES_1GB ?
+		HUGE_1GB_SIZE : HUGE_2MB_SIZE;
+	size_t size = get_hugepage_size(malloc_hugepages, requested_size);
+	if (size != requested_size || malloc_passthrough)
+		return;
+
+	char saved_fill_junk = malloc_fill_junk;
+	malloc_fill_junk = '\0';
+	void *ptr = NULL;
+	int r = posix_memalign(&ptr, size, size);
+	if (r == ENOMEM && size == HUGE_1GB_SIZE) {
+		malloc_fill_junk = saved_fill_junk;
+		return;
+	}
+	assert(r == 0 && ptr);
+	check_align(ptr, size);
+	((char *)ptr)[0] = 1;
+	((char *)ptr)[size - 1] = 2;
+	free(ptr);
+	malloc_fill_junk = saved_fill_junk;
+}
 #endif // !LIBC
 
 int main(void) {
 #if !LIBC
+	hugepage_options_test();
 	/*
 	  In passthrough mode the state is not initialized, so the
 	  self test of the multi level page tables can't run.
@@ -2869,6 +3066,7 @@ int main(void) {
 			       WTERMSIG(status) == SIGABRT);
 		}
 	}
+	hugepage_allocation_test();
 #ifdef PROFILE_DIR
 #if EXPECT_PROFILE_CHANGE
 	assert(malloc_debug == true);
@@ -2876,6 +3074,7 @@ int main(void) {
 	assert(malloc_strict_malloc0 == true);
 	assert(malloc_strict_posix_memalign_errno == true);
 	assert(malloc_debug_stats == true);
+	assert(malloc_hugepages == HUGEPAGES_2MB);
 #else // EXPECT_PROFILE_CHANGE
 	assert(malloc_debug == false);
 	assert(malloc_fill_junk == FILL_JUNK);

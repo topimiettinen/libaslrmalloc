@@ -102,6 +102,15 @@ test_6 = executable('test_6',
   '-DPROFILE_DIR="@0@"'.format(test_profile_dir)],
 )
 test('test_6', test_6)
+test('test_hugepages_2m', test_6, env: [
+  'LIBASLRMALLOC_HUGEPAGES=2m',
+])
+test('test_hugepages_1g', test_6, env: [
+  'LIBASLRMALLOC_HUGEPAGES=1g',
+])
+test('test_hugepages_thp', test_6, env: [
+  'LIBASLRMALLOC_HUGEPAGES=thp',
+])
 
 # Test too large profile
 test_7 = executable('test_7',
