@@ -41,8 +41,8 @@ randomization (ASLR).
 
 %files
 %doc README.md DESIGN.md PERFORMANCE.md
-%license LICENSES/BSD-3-Clause.txt
-%license LICENSES/LGPL-2.1-or-later.txt
+%license LICENSE-BSD-3-Clause.txt
+%license LICENSE-LGPL-2.1-or-later.txt
 %{_bindir}/libaslrmallocrun
 %{_libdir}/libaslrmalloc.so
 %{_libdir}/libaslrmalloc.so.1*
