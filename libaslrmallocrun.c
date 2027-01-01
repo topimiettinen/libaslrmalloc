@@ -34,7 +34,8 @@ int main(int argc, char *argv[]) {
 
 	/* Flawfinder: ignore */
 	if (execvp(argv[1], &argv[1]) == -1) {
-		printf("libaslrmallocrun: Failed to start '%s': %s\n", argv[1], strerror(errno));
+		printf("libaslrmallocrun: Failed to start '%s': %s\n", argv[1],
+		       strerror(errno));
 		return 1;
 	}
 }
