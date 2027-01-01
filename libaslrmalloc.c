@@ -405,10 +405,12 @@ static void *mmap_random(size_t size, unsigned long extra_mask,
 			void *lower = mmap((void *)(addr - lower_guard), lower_guard,
 					   PROT_NONE, flags, -1, 0);
 			if (lower == MAP_FAILED) {
+				/* LCOV_EXCL_START */
 				if (munmap(data, size) < 0) {
 					perror("munmap hugepage data");
 					abort();
 				}
+				/* LCOV_EXCL_STOP */
 				hugepage_size = 0;
 				continue;
 			}
@@ -416,14 +418,18 @@ static void *mmap_random(size_t size, unsigned long extra_mask,
 			void *upper = mmap((void *)(addr + size), upper_guard,
 					   PROT_NONE, flags, -1, 0);
 			if (upper == MAP_FAILED) {
+				/* LCOV_EXCL_START */
 				if (munmap(lower, lower_guard) < 0) {
 					perror("munmap lower guard");
 					abort();
 				}
+				/* LCOV_EXCL_STOP */
+				/* LCOV_EXCL_START */
 				if (munmap(data, size) < 0) {
 					perror("munmap hugepage data");
 					abort();
 				}
+				/* LCOV_EXCL_STOP */
 				hugepage_size = 0;
 				continue;
 			}
@@ -2315,30 +2321,38 @@ void free(void *ptr) {
 		int r;
 		if (p->hugepage_size) {
 			r = munmap(p->page, real_size);
+			/* LCOV_EXCL_START */
 			if (r < 0) {
 				perror("munmap hugepage data");
 				abort();
 			}
+			/* LCOV_EXCL_STOP */
 			r = munmap((void *)((unsigned long)p->page - lower_guard),
 				   lower_guard);
+			/* LCOV_EXCL_START */
 			if (r < 0) {
 				perror("munmap lower guard");
 				abort();
 			}
+			/* LCOV_EXCL_STOP */
 			r = munmap((void *)((unsigned long)p->page + real_size),
 				   upper_guard);
+			/* LCOV_EXCL_START */
 			if (r < 0) {
 				perror("munmap upper guard");
 				abort();
 			}
+			/* LCOV_EXCL_STOP */
 		} else {
 			r = munmap(
 				(void *)((unsigned long)p->page - lower_guard),
 				real_size + lower_guard + upper_guard);
+			/* LCOV_EXCL_START */
 			if (r < 0) {
 				perror("munmap");
 				abort();
 			}
+			/* LCOV_EXCL_STOP */
 		}
 
 		// Remove from the multi level page table
@@ -2693,12 +2707,15 @@ static void hugepage_options_test(void) {
 	assert(parse_hugepages("thp", &mode) && mode == HUGEPAGES_THP);
 	assert(parse_hugepages("1", &mode) && mode == HUGEPAGES_THP);
 	assert(parse_hugepages("2m", &mode) && mode == HUGEPAGES_2MB);
+	assert(parse_hugepages("2M", &mode) && mode == HUGEPAGES_2MB);
 	assert(parse_hugepages("2", &mode) && mode == HUGEPAGES_2MB);
 	assert(parse_hugepages("2097152", &mode) && mode == HUGEPAGES_2MB);
 	assert(parse_hugepages("1g", &mode) && mode == HUGEPAGES_1GB);
+	assert(parse_hugepages("1G", &mode) && mode == HUGEPAGES_1GB);
 	assert(parse_hugepages("1073741824", &mode) && mode == HUGEPAGES_1GB);
 	assert(!parse_hugepages("invalid", &mode));
 	assert(get_hugepage_size(HUGEPAGES_OFF, HUGE_2MB_SIZE) == 0);
+	assert(get_hugepage_size(HUGEPAGES_2MB, 0) == 0);
 	assert(get_hugepage_size(HUGEPAGES_THP, HUGE_2MB_SIZE) ==
 	       HUGE_2MB_SIZE);
 	assert(get_hugepage_size(HUGEPAGES_2MB, HUGE_2MB_SIZE) ==
@@ -2707,7 +2724,15 @@ static void hugepage_options_test(void) {
 	assert(get_hugepage_size(HUGEPAGES_1GB, HUGE_1GB_SIZE) ==
 	       HUGE_1GB_SIZE);
 	assert(get_hugepage_size(HUGEPAGES_1GB, HUGE_2MB_SIZE) == 0);
+	enum hugepage_mode saved_mode = malloc_hugepages;
+	check_hugepages("invalid");
+	assert(malloc_hugepages == saved_mode);
 }
+
+#ifdef HUGEPAGE_TEST_SHIM
+void hugepage_test_arm(void);
+void hugepage_test_disarm(void);
+#endif
 
 static void hugepage_allocation_test(void) {
 	size_t requested_size = malloc_hugepages == HUGEPAGES_1GB ?
@@ -2719,8 +2744,14 @@ static void hugepage_allocation_test(void) {
 	char saved_fill_junk = malloc_fill_junk;
 	malloc_fill_junk = '\0';
 	void *ptr = NULL;
+#ifdef HUGEPAGE_TEST_SHIM
+	hugepage_test_arm();
+#endif
 	int r = posix_memalign(&ptr, size, size);
 	if (r == ENOMEM && size == HUGE_1GB_SIZE) {
+#ifdef HUGEPAGE_TEST_SHIM
+		hugepage_test_disarm();
+#endif
 		malloc_fill_junk = saved_fill_junk;
 		return;
 	}
@@ -2729,6 +2760,9 @@ static void hugepage_allocation_test(void) {
 	((char *)ptr)[0] = 1;
 	((char *)ptr)[size - 1] = 2;
 	free(ptr);
+#ifdef HUGEPAGE_TEST_SHIM
+	hugepage_test_disarm();
+#endif
 	malloc_fill_junk = saved_fill_junk;
 }
 #endif // !LIBC
