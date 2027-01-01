@@ -105,6 +105,22 @@ every page address, every mapping is surrounded by guard pages, `free()` immedia
 the page and sweeps the canaries and patterns of the whole page. The benchmark methodology
 and measurements are documented in [PERFORMANCE.md](PERFORMANCE.md).
 
+### Huge pages
+
+Huge-page support is opt-in through `hugepages=` in a profile or
+`LIBASLRMALLOC_HUGEPAGES` in the environment. The default is `off`. The `thp`
+mode advises 2 MiB transparent huge pages for eligible data mappings. The `2m`
+and `1g` modes request explicit 2 MiB or 1 GiB HugeTLB mappings instead.
+
+Only large allocations whose requested size is an exact multiple of the
+selected page size are eligible. Huge-page alignment is added to the normal
+random address mask, so this opt-in mode can reduce address entropy. Internal
+slabs and metadata always use normal pages. If an explicit HugeTLB mapping or
+one of its guards cannot be mapped, the attempt is cleaned up and the allocation
+falls back to the normal path. Explicit data mappings and their normal-page
+guards are unmapped separately, while the default and THP paths retain the
+usual single unmap operation.
+
 ### Canaries and write-after-free detection
 
 Slabs of size classes of 64 bytes and larger have a canary at the end of the slab.
@@ -174,7 +190,4 @@ The bottleneck could then be that then also page table allocator would need a mu
 
 Debugging could be more robust in multithread environment and early library startup.
 
-In case a huge alignment (bad for ASLR) is requested, hugepages could be used for `posix_memalign()` and `aligned_alloc()`.
-
 On Intel CPUs, `pkey_mprotect()` could be used to protect internal structures with [pkeys](https://man7.org/linux/man-pages/man7/pkeys.7.html) (weakly).
-

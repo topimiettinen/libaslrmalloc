@@ -24,6 +24,9 @@
 - Large allocations are surrounded by guards which fill the adjacent
   2 MiB CPU page table entries, keeping other mappings at least
   2 MiB away.
+- Optional `thp`, 2 MiB HugeTLB and 1 GiB HugeTLB allocation modes are
+  available through `LIBASLRMALLOC_HUGEPAGES` and profile settings, with
+  normal-page fallback.
 
 ### Fixes
 
