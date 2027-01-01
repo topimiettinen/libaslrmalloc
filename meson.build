@@ -112,6 +112,35 @@ test('test_hugepages_thp', test_6, env: [
   'LIBASLRMALLOC_HUGEPAGES=thp',
 ])
 
+test_hugepages_shim = executable('test_hugepages_shim',
+  'libaslrmalloc.c',
+  'tests/hugepages_shim.c',
+  dependencies: dl,
+  c_args: [cflags, '-DDEBUG', '-DROUNDS1=1', '-DROUNDS2=1',
+    '-DHUGEPAGE_TEST_SHIM'],
+  link_args: [
+    '-Wl,--wrap=mmap',
+    '-Wl,--wrap=mmap64',
+    '-Wl,--wrap=munmap',
+    '-Wl,--wrap=madvise',
+  ],
+)
+foreach scenario : ['success', 'data-error', 'lower-error', 'upper-error']
+  test('test_hugepages_shim_' + scenario, test_hugepages_shim, env: [
+    'LIBASLRMALLOC_HUGEPAGES=2m',
+    'LIBASLRMALLOC_TEST_HUGEPAGE_SHIM=' + scenario,
+  ])
+endforeach
+test('test_hugepages_shim_oom-error', test_hugepages_shim, env: [
+  'LIBASLRMALLOC_HUGEPAGES=1g',
+  'LIBASLRMALLOC_TEST_HUGEPAGE_SHIM=oom-error',
+])
+test('test_hugepages_shim_thp-error', test_hugepages_shim, env: [
+  'LIBASLRMALLOC_DEBUG=1',
+  'LIBASLRMALLOC_HUGEPAGES=thp',
+  'LIBASLRMALLOC_TEST_HUGEPAGE_SHIM=thp-error',
+])
+
 # Test too large profile
 test_7 = executable('test_7',
   'libaslrmalloc.c',
