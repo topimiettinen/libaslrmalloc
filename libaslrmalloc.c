@@ -746,9 +746,11 @@ static bool bitmap_is_full(const unsigned long *bitmap,
   Given a page, size class index of a slab and the number of the
   position of the slab, return an address in the page.
 */
-static void *ptr_to_offset_in_page(void *page, unsigned int size_index, int num) {
+static void *ptr_to_offset_in_page(void *page, unsigned int size_index,
+				    int num) {
 	assert(size_index <= MAX_SIZE_CLASSES);
-	unsigned long offset = (1UL << (size_index + MIN_ALLOC_BITS)) * (unsigned long)num;
+	unsigned long offset = (1UL << (size_index + MIN_ALLOC_BITS)) *
+			       (unsigned long)num;
 	unsigned long address = ((unsigned long)page) + offset;
 	DPRINTF("offsetting page %p size index %u (0x%x) item number "
 		"%d -> 0x%lx\n",
@@ -1579,7 +1581,6 @@ static void init_from_profile(const char *prefix) {
 			check_hugepages(line + sizeof("hugepages=") - 1);
 		else if (strncmp(line, "fill_junk=", sizeof("fill_junk=") - 1) == 0)
 			malloc_fill_junk = line[sizeof("fill_junk=") - 1];
-
 	} while ((line = strtok_r(NULL, "\n", &saveptr)));
 }
 
@@ -1602,9 +1603,9 @@ static void init_from_profiles(void) {
 	    geteuid() == getuid() && getegid() == getgid()) {
 		/* Flawfinder: ignore */
 		const char *xdg_config = getenv("XDG_CONFIG_HOME");
-		if (xdg_config)
+		if (xdg_config) {
 			init_from_profile(xdg_config);
-		else {
+		} else {
 			/* Flawfinder: ignore */
 			const char *home = getenv("HOME");
 			if (home) {
