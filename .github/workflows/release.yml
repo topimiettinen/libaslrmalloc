@@ -41,7 +41,7 @@ jobs:
             exit 1
           fi
           if [[ "$TAG" == *-rc* ]]; then
-            gh release create "$TAG" --prerelease -F "$RUNNER_TEMP/notes.md"
+            gh release create "$TAG" --prerelease --title "$TAG" -F "$RUNNER_TEMP/notes.md"
           else
-            gh release create "$TAG" -F "$RUNNER_TEMP/notes.md"
+            gh release create "$TAG" --title "$TAG" -F "$RUNNER_TEMP/notes.md"
           fi
