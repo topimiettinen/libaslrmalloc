@@ -76,7 +76,6 @@ void hugepage_test_disarm(void) {
 }
 
 static void initialize_scenario(void) {
-	/* Flawfinder: ignore */
 	const char *value = getenv("LIBASLRMALLOC_TEST_HUGEPAGE_SHIM");
 
 	assert(value);
