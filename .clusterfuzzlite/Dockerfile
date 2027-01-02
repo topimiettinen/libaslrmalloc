@@ -11,13 +11,13 @@
 # Only the files needed to build the fuzz target are copied:
 # meson setup parses all the targets in meson.build, which
 # reference libaslrmalloc.c, libaslrmallocrun.c, tests/fuzz.c,
-# tests/perf.c and tests/hugepages_shim.c.
+# tests/perf.c, tests/hugepages_shim.c and tests/threads.c.
 FROM --platform=linux/amd64 gcr.io/oss-fuzz-base/base-builder:latest@sha256:1adb339640ec21628528c1c83cb714059762cc8e678415aa6b0e8f2129b66501
 RUN apt-get update && apt-get install -y --no-install-recommends \
     meson ninja-build
 COPY meson.build meson_options.txt libaslrmalloc.c libaslrmallocrun.c \
     $SRC/libaslrmalloc/
-COPY tests/fuzz.c tests/perf.c tests/hugepages_shim.c \
+COPY tests/fuzz.c tests/perf.c tests/hugepages_shim.c tests/threads.c \
     $SRC/libaslrmalloc/tests/
 WORKDIR $SRC/libaslrmalloc
 COPY .clusterfuzzlite/build.sh $SRC/

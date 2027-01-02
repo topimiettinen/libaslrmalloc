@@ -193,6 +193,18 @@ test('test_11', test_10, env: [
   ]
 )
 
+# Multithreaded stress test: concurrent initialization, mixed
+# allocation operations from multiple threads and cross-thread frees
+test_threads = executable('test_threads',
+  'tests/threads.c',
+  'libaslrmalloc.c',
+  dependencies: [dl, threads],
+  c_args: cflags,
+)
+test('test_threads', test_threads, timeout: 120)
+test('test_threads_passthrough', test_threads,
+  env: ['LIBASLRMALLOC_PASSTHROUGH=1'], timeout: 120)
+
 #
 # Benchmarks
 #
