@@ -220,6 +220,7 @@ struct malloc_state {
 	unsigned long large_count;
 };
 static struct malloc_state *state;
+static pthread_once_t state_init_once = PTHREAD_ONCE_INIT;
 
 // TODO replace global lock with a lock for each list?
 static pthread_mutex_t malloc_lock = PTHREAD_MUTEX_INITIALIZER;
@@ -1681,15 +1682,7 @@ static int probe_user_va_space_bits(unsigned int max_bits) {
   - global state
   - pagelist for the initial page
 */
-static __attribute__((constructor)) void init(void) {
-	/*
-	  Despite using the ELF constructor, the library may be used
-	  (perhaps by other libraries' constructors) earlier. Ignore
-	  later calls.
-	*/
-	if (state)
-		return;
-
+static void init_internal(void) {
 	int saved_errno = errno;
 
 	init_from_profiles();
@@ -1855,6 +1848,19 @@ static __attribute__((constructor)) void init(void) {
 	errno = saved_errno;
 }
 
+/*
+  Thread-safe one-time initialization wrapper. pthread_once()
+  guarantees init_internal() runs exactly once even when multiple
+  threads call malloc() concurrently before the ELF constructor.
+*/
+static void init_once(void) {
+	pthread_once(&state_init_once, init_internal);
+}
+
+static __attribute__((constructor)) void init(void) {
+	init_once();
+}
+
 static __attribute__((destructor)) void fini(void) {
 	if (!state) {
 		DPRINTF("destructor called before constructor\n");
@@ -1879,8 +1885,7 @@ static void *aligned_malloc(size_t size, size_t alignment) {
 	int ret_errno = errno;
 	void *ret = NULL;
 
-	if (!state)
-		init();
+	init_once();
 
 	DPRINTF("aligned_malloc(%lu, %lu)\n", size, alignment);
 
@@ -2144,6 +2149,7 @@ oom:
   See manual page for malloc().
 */
 void *malloc(size_t size) {
+	init_once();
 	if (malloc_passthrough)
 		return libc_malloc(size);
 
@@ -2163,8 +2169,7 @@ size_t malloc_usable_size(void *ptr) {
 	if (!ptr)
 		goto finish;
 
-	if (!state)
-		init();
+	init_once();
 
 	DPRINTF("malloc_usable_size(%p)\n", ptr);
 	unsigned long address = (unsigned long)ptr;
@@ -2223,8 +2228,7 @@ void free(void *ptr) {
 	if (!ptr)
 		goto finish;
 
-	if (!state)
-		init();
+	init_once();
 
 	DPRINTF("free(%p)\n", ptr);
 	unsigned long address = (unsigned long)ptr;
@@ -2378,6 +2382,7 @@ void *calloc(size_t nmemb, size_t size) {
 	if (malloc_passthrough)
 		return libc_calloc(nmemb, size);
 
+	init_once();
 	int saved_errno = errno;
 
 	/*
@@ -2405,6 +2410,7 @@ void *realloc(void *ptr, size_t new_size) {
 	if (malloc_passthrough)
 		return libc_realloc(ptr, new_size);
 
+	init_once();
 	int saved_errno = errno;
 
 	if (!ptr)
@@ -2450,6 +2456,7 @@ void *reallocarray(void *ptr, size_t nmemb, size_t size) {
 	if (malloc_passthrough)
 		return libc_reallocarray(ptr, nmemb, size);
 
+	init_once();
 	__uint128_t new_size = (__uint128_t)nmemb * (__uint128_t)size;
 	if (new_size > (__uint128_t)(1ULL << malloc_user_va_space_bits)) {
 		errno = ENOMEM;
@@ -2466,6 +2473,7 @@ int posix_memalign(void **memptr, size_t alignment, size_t size) {
 	if (malloc_passthrough)
 		return libc_posix_memalign(memptr, alignment, size);
 
+	init_once();
 	int saved_errno = errno;
 
 	DPRINTF("posix_memalign(%p, %lx, %lx)\n", memptr, alignment, size);
@@ -2498,6 +2506,7 @@ void *aligned_alloc(size_t alignment, size_t size) {
 	if (malloc_passthrough)
 		return libc_aligned_alloc(alignment, size);
 
+	init_once();
 	DPRINTF("aligned_alloc(%lx, %lx)\n", alignment, size);
 	void *ret = NULL;
 	int r = posix_memalign(&ret, alignment, size);
@@ -2515,6 +2524,7 @@ void *memalign(size_t alignment, size_t size) {
 	if (malloc_passthrough)
 		return libc_memalign(alignment, size);
 
+	init_once();
 	return aligned_alloc(alignment, size);
 }
 
@@ -2526,6 +2536,7 @@ void *valloc(size_t size) {
 	if (malloc_passthrough)
 		return libc_valloc(size);
 
+	init_once();
 	return aligned_alloc(PAGE_SIZE, size);
 }
 
@@ -2537,6 +2548,7 @@ void *pvalloc(size_t size) {
 	if (malloc_passthrough)
 		return libc_pvalloc(size);
 
+	init_once();
 	return aligned_alloc(PAGE_SIZE, size);
 }
 
